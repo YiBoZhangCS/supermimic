@@ -217,7 +217,7 @@ def select(run):
   paths = sorted((run / "evals/screen").glob("[0-9]*/summary.json"))
   records = [json.loads(p.read_text()) for p in paths]
   keys = None
-  for p, rec in zip(paths, records, strict=True):
+  for p in paths:
     pairs = [
       (r["key"], r["reference_frames"])
       for r in json.loads((p.parent / "report.json").read_text())
