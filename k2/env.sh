@@ -7,5 +7,5 @@ export PYTHONPATH="$PWD/src:$adapter" PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE
 export WANDB_MODE=offline TORCH_COMPILE_DISABLE=1 OMP_NUM_THREADS=4 OPENBLAS_NUM_THREADS=1
 export PY=/usr/local/anaconda3/envs/supermimic/bin/python
 export CUDA_VISIBLE_DEVICES=""
-export MUJOCO_GL=osmesa
+export MUJOCO_GL=glfw
 test "$(git -C "$adapter" rev-parse HEAD)" = "$K2_ADAPTER_SHA" && test -z "$(git -C "$adapter" status --porcelain)" || return 2
