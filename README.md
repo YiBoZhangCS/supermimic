@@ -1,5 +1,7 @@
 # SuperMimic
 
+[K2 全身跟踪架构](docs/K2架构.md) · [训练、仿真、部署手册](docs/K2运行手册.md)
+
 [Project page](https://supermimic.github.io) | [Paper](https://arxiv.org/abs/2610.28480)
 
 SuperMimic trains a humanoid whole-body motion tracker with one differentiable world model, built on [mjlab](https://github.com/mujocolab/mjlab).
