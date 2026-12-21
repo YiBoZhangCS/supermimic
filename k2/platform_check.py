@@ -143,6 +143,19 @@ def trial(m, settings, policy, drives, x):
     wrist_p95_m=float(np.percentile(errors, 95)),
     end_xy_m=float(np.linalg.norm(poses[-1, :2] - x["root_pos_w"][n - 1, :2])),
     min_height=float(poses[:, 2].min()),
+    pitch_rmse_deg=float(
+      np.degrees(
+        np.sqrt(
+          np.mean(
+            (
+              poses[:, m.joint("head_pitch").qposadr[0]]
+              - x["joint_pos"][:n, BODY30.index("head_pitch")]
+            )
+            ** 2
+          )
+        )
+      )
+    ),
     saturation=float(np.mean(np.abs(force) >= 0.99 * m.actuator_forcerange[ctrls, 1]))
     if force
     else None,

@@ -16,9 +16,9 @@ PANEL = """
 <div class="muted" id="progress"></div>
 <div id="demo" style="display:flex;gap:12px;flex-wrap:wrap"></div>
 <div style="overflow:auto"><table><thead><tr><th>新增步数</th><th>评估集</th><th>到末帧</th>
-<th>延迟 20 ms 到末帧</th><th>平均归一化回报</th><th>双腕 P95 中位数</th><th>足滑中位数</th><th>限幅中位数</th>
+<th>延迟 20 ms 到末帧</th><th>52 轴平台</th><th>演示俯仰误差</th><th>平均归一化回报</th><th>双腕 P95 中位数</th><th>足滑中位数</th><th>限幅中位数</th>
 </tr></thead><tbody id="scores"></tbody></table></div>
-<div class="muted">0 步为旧 230k 策略加相同目标限幅。选模使用固定训练子集。到末帧只代表未触发终止条件。全部结果均为仿真。</div>
+<div class="muted">52 轴平台列为选模诊断，俯仰误差取站立、抬臂、迈步三段的 RMSE 中位数。0 步为旧 230k 策略加相同目标限幅。选模使用固定训练子集。到末帧只代表未触发终止条件。全部结果均为仿真。</div>
 </section>
 <script>
 async function k2refresh(){
@@ -28,6 +28,7 @@ async function k2refresh(){
  const rows=info.reports.map(r=>{
    const tr=document.createElement('tr');
    for (const val of [r.step, r.split==='test'?'留出':'选模', r.finished+'/'+r.total, r.delayed ? r.delayed.finished+'/'+r.delayed.total : "—",
+    r.platform ? r.platform.finished+'/13' : '—', r.platform ? r.platform.pitch.toFixed(1)+'°' : '—',
     r.mean_return.toFixed(4), (r.wrist*100).toFixed(2)+' cm',(r.slip*100).toFixed(2)+' cm/s',(r.saturation*100).toFixed(2)+'%']){
     const td=document.createElement('td');td.textContent=val;tr.append(td);
    }return tr;
@@ -74,7 +75,7 @@ def main():
     .replace("PSI0 训练看板", "K2 全身跟踪 · SuperMimic")
     .replace(
       'env_steps_s:["环境步 / 秒"]',
-      'target_bound_fraction:["目标触边占比 (%)",100], reserved_gib:["Torch 保留显存 (GiB)"], env_steps_s:["环境步 / 秒"]',
+      'pitch_aux_loss:["头部俯仰辅助损失"], target_bound_fraction:["目标触边占比 (%)",100], reserved_gib:["Torch 保留显存 (GiB)"], env_steps_s:["环境步 / 秒"]',
     )
     .replace('<section class="cols">', PANEL + '<section class="cols">', 1)
   )
@@ -91,6 +92,21 @@ def main():
           json.loads(s.read_text())
           for s in (run / "evals").glob("*/[0-9]*/summary.json")
         ]
+        for record in reports:
+          path = run / "platform52" / ("%06d" % record["step"]) / "report.json"
+          if path.is_file():
+            trials = json.loads(path.read_text())["rows"]
+            pitch = sorted(
+              t["pitch_rmse_deg"]
+              for t in trials
+              if t["name"] in ("hold", "arm_probe", "standwalk")
+              and "pitch_rmse_deg" in t
+            )
+            if len(pitch) == 3:
+              record["platform"] = dict(
+                finished=sum(t["reason"] == "motion_end" for t in trials),
+                pitch=pitch[1],
+              )
         release = "final" if (run / "demo").is_dir() else "preview"
         videos = {
           k: ("500 步预览 · " if release == "preview" else "") + v

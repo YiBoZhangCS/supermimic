@@ -5,6 +5,16 @@ source k2/env.sh
 : "${RUN_ID:?}"
 run="$SS/runs/$RUN_ID"
 test -r "$run/config.json"
+export PYTHONPATH="$PYTHONPATH:/home/shared/kepler_sim_platform/src" OMP_NUM_THREADS=2
+if [[ -n ${STAGE_B_RUN:-} ]]; then
+  [[ $STAGE_B_RUN =~ ^k2-sm-[a-z0-9-]+$ ]]
+  for split in screen test; do
+    old="$SS/runs/$STAGE_B_RUN/evals/$split/000000"
+    test -s "$old/summary.json"
+    mkdir -p "$run/evals/$split"
+    if [[ ! -e "$run/evals/$split/000000" ]]; then ln -s "$old" "$run/evals/$split/000000"; fi
+  done
+fi
 exec 8>"$run/worker.lock"
 flock -n 8
 evaluate() { nice -n 10 "$PY" -u -m k2.evaluate "$run" --split "$1" --step "$2"; }
@@ -20,6 +30,9 @@ while true; do
     step=$((10#$tag))
     if ((step >= 500)) && [[ ! -e $run/evals/screen/$tag/summary.json ]]; then
       evaluate screen "$step"
+    fi
+    if ((step >= 500)) && [[ ! -s $run/platform52/$tag/report.json ]]; then
+      nice -n 10 "$PY" -u -m k2.platform_check "$run" "$step"
     fi
   done
   if ((finished)); then break; fi

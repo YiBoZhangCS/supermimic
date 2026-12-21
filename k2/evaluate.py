@@ -212,6 +212,28 @@ def evaluate(root, asset, run, step, split):
   return rec
 
 
+def deployment_score(row, platform):
+  # Stage C only. Deployment probes are validation, not a blind test.
+  trials = platform["rows"]
+  if len(trials) != 13 or platform["matched"] or row["step"] != platform["step"]:
+    raise ValueError("platform validation incomplete")
+  demo = [r for r in trials if r["name"] in ("hold", "arm_probe", "standwalk")]
+  if len(demo) != 3:
+    raise ValueError("missing standing or walking probe")
+  survived = sum(x["reason"] == "motion_end" for x in trials)
+  pitch = float(np.median([x["pitch_rmse_deg"] for x in demo]))
+  wrist = float(np.median([x["wrist_p95_m"] for x in trials]))
+  # Score returned separately from the standard normalized physical return.
+  return dict(
+    demo_finished=sum(r["reason"] == "motion_end" for r in demo),
+    combined_finished=row["finished"] + survived,
+    platform_finished=survived,
+    demo_pitch_deg=pitch,
+    platform_wrist_m=wrist,
+    ranking=row["score"] - 0.002 * pitch - 0.05 * wrist,
+  )
+
+
 def select(run):
   # Prefer full nominal coverage, then weighted return. Never read test scores.
   paths = sorted((run / "evals/screen").glob("[0-9]*/summary.json"))
@@ -226,9 +248,26 @@ def select(run):
       raise ValueError("unpaired selection sets")
     keys = pairs
   available = [r for r in records if r["step"] > 0]
-  best = max(
-    available, key=lambda r: (r["finished"], r["score"], -r["wrist"], -r["step"])
-  )
+  if "pitch" in json.loads((run / "config.json").read_text()):
+    for r in available:
+      f = run / "platform52" / ("%06d" % r["step"]) / "report.json"
+      platform = json.loads(f.read_text())
+      if r["onnx"] not in platform["sha256"].values():
+        raise ValueError("model mismatch")
+      r.update(deployment_score(r, platform))
+    best = max(
+      available,
+      key=lambda r: (
+        r["demo_finished"],
+        r["combined_finished"],
+        r["ranking"],
+        -r["step"],
+      ),
+    )
+  else:
+    best = max(
+      available, key=lambda r: (r["finished"], r["score"], -r["wrist"], -r["step"])
+    )
   dump(run / "selection.json", {"best": best, "candidates": records})
   return best["step"]
 

@@ -45,3 +45,42 @@ def test_invalid_limits():
     Envelope({"bounds": [[0, 1]] * 29})
   with pytest.raises(ValueError):
     Envelope({"bounds": [[0, np.nan]] * 30})
+
+
+def test_head_geometry_pitch():
+  from scipy.spatial.transform import Rotation
+
+  from k2.pitch import corrected
+
+  for angle in [-0.15, 0.0, 0.33]:
+    n = 8
+    rot = Rotation.from_euler("y", angle)
+
+    def batch(v, rot=rot, n=n):
+      return np.tile(rot.apply(v), (n, 1))
+
+    p = dict(
+      Head=batch([0, 0, 0]),
+      HeadEnd=batch([0, 0, 0.16]),
+      LeftEye=batch([0.08, 0.03, 0.044]),
+      RightEye=batch([0.08, -0.03, 0.044]),
+    )
+    y = corrected(p, np.tile([1.0, 0.0, 0.0, 0.0], (n, 1)), np.zeros((n, 2)))
+    np.testing.assert_allclose(y[:, 0], angle, atol=1e-6)
+    np.testing.assert_allclose(y[:, 1], 0.0, atol=1e-6)
+
+
+def test_ranking_penalizes_head_error():
+  from k2.evaluate import deployment_score
+
+  cfg = dict(step=500, score=0.9, finished=64)
+  rows = [
+    dict(name=n, reason="motion_end", pitch_rmse_deg=2, wrist_p95_m=0.10)
+    for n in ["hold", "arm_probe", "standwalk"] + [str(i) for i in range(10)]
+  ]
+  platform = dict(step=500, matched=False, rows=rows)
+  s = deployment_score(cfg, platform)
+  assert (s["demo_finished"], s["combined_finished"]) == (3, 77)
+  for r in rows[:3]:
+    r["pitch_rmse_deg"] = 32
+  assert deployment_score(cfg, platform)["ranking"] < s["ranking"]

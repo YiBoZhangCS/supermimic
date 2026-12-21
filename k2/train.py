@@ -11,6 +11,7 @@ from dataclasses import asdict
 from hashlib import file_digest
 from pathlib import Path
 
+import numpy as np
 import torch
 from supersonic.actuation import profile
 from supersonic.asset import BODY30, REST, SHA
@@ -19,7 +20,8 @@ from supersonic.rapid import verify_pack
 from supersonic.smoke import build, update
 from supersonic.train import optimizers, paper_adam, resume, save
 
-from k2.contract import Envelope, lag_batch, specification
+from k2.contract import Envelope, lag_batch
+from k2.pitch import HIGH, LOW, PITCH, sha, specification
 from supermimic.runners.supermimic_runner import Ratio, SuperMimicRunner
 
 PARENT = "322e89a79ec17fab69203a1e25d3d839d98d2c83f04aebdd9dfb049378c597aa"
@@ -27,7 +29,64 @@ STEPS, DECAY, INTERVAL = 120000, 80000, 5000
 LR, MIN_LR = 3e-5, 5e-6
 
 
+PITCH_WEIGHT = 0.04
+STAGE_B = "fe624601f4e61f032371da596a8e0725c8c44108"
+
+
+def pitch_data(folder, meta):
+  info = json.loads((folder / "receipt.json").read_text())
+  path = folder / "pitch.npy"
+  if (
+    info["pack"] != meta["sha256"]
+    or info["frames"] != meta["frames"]
+    or info["train"] != meta["train"]
+    or sha(path) != info["sha256"]
+  ):
+    raise ValueError("wrong pitch payload")
+  channel = np.load(path, allow_pickle=False)
+  if (
+    channel.shape != (meta["frames"], 2)
+    or channel.dtype != np.float32
+    or not np.isfinite(channel).all()
+    or channel[:, 0].min() < LOW - 1e-6
+    or channel[:, 0].max() > HIGH + 1e-6
+    or np.max(abs(channel[:, 1])) > 25
+  ):
+    raise ValueError("pitch data failed checks")
+  return info, channel
+
+
+@torch.no_grad()
+def adapt_pitch_norm(r, channel, scale):
+  # Only the revised dimension and its velocity/action history change.
+  # Retain the learned dynamics' sensitivity to the position/target difference.
+  mu, sigma = (
+    channel.mean(axis=0, dtype=np.float64),
+    channel.std(axis=0, dtype=np.float64),
+  )
+
+  def set_moment(normalizer, index, value, std=None):
+    normalizer._mean[0, index] = float(value)
+    if std is not None:
+      normalizer._std[0, index] = float(std)
+      normalizer._var[0, index] = float(std**2)
+
+  actor = r.policy_learner.actor
+  for i in range(10):
+    for j in (0, 1):
+      set_moment(
+        actor.goal_normalizers["motion"], 60 * i + 30 * j + PITCH, mu[j], sigma[j]
+      )
+  set_moment(actor.obs_normalizer, 6 + PITCH, mu[0], sigma[0])
+  set_moment(actor.obs_normalizer, 36 + PITCH, mu[1], sigma[1])
+  set_moment(actor.obs_normalizer, 66 + PITCH, mu[0] / scale, sigma[0] / scale)
+  set_moment(r._dynamics.state_normalizer, 10 + PITCH, mu[0])
+  set_moment(r._dynamics.action_normalizer, PITCH, mu[0])
+
+
 class Runner(SuperMimicRunner):
+  pitch_scale = None
+
   def configure(self, contract):
     self.envelope = Envelope(contract).to(self.device)
     self.alpha = lag_batch(self.env.num_envs, self.device)
@@ -35,7 +94,15 @@ class Runner(SuperMimicRunner):
     self.policy_learner._rollout_actor = self.imagined
 
   def imagined(self, obs):
-    proposed = self.policy_learner.actor(obs)
+    actor = self.policy_learner.actor
+    proposed = actor(obs)
+    if self.pitch_scale is not None:
+      # Auxiliary loss in radians on the unconstrained proposal. No reference
+      # substitution at collection or deployment. All 30 actions stay learned.
+      diff = (
+        proposed[:, PITCH].float() * self.pitch_scale - obs["goal_motion"][:, PITCH]
+      )
+      actor._aux_loss = actor._aux_loss + PITCH_WEIGHT * diff.square()
     return self.envelope.simulate(
       proposed, self.wm_env.last_actions, self.imagined_alpha
     )
@@ -58,11 +125,17 @@ def plain(value):
 
 def initialize(r, path, identity):
   with path.open("rb") as f:
-    if file_digest(f, "sha256").hexdigest() != PARENT:
+    if file_digest(f, "sha256").hexdigest() != identity["parent"]["sha256"]:
       raise ValueError("unexpected training parent")
   src = torch.load(path, weights_only=True, map_location="cpu", mmap=True)
-  if src["step"] != 230000:
+  if src["step"] != identity["parent"]["step"]:
     raise ValueError("parent step")
+  if "pitch" in identity and (
+    src["identity"]["sha"] != STAGE_B
+    or src["identity"]["contract"] != identity["contract"]
+    or src["step"] < 5000
+  ):
+    raise ValueError("expected constrained phase B")
   for key in ("asset", "drives", "data", "torch"):
     if identity[key] != src["identity"][key]:
       raise ValueError("parent mismatch: " + key)
@@ -158,6 +231,22 @@ def run(args):
       save_interval=INTERVAL,
     )
   )
+  if args.pitch:
+    info, channel = pitch_data(args.pitch, meta)
+    identity["pitch"] = info
+    identity["pitch_loss_weight"] = PITCH_WEIGHT
+    identity["profile"] = "k2-face-axis"
+    identity["parent"].update(
+      sha=STAGE_B, step=args.transfer_step, sha256=args.transfer_sha
+    )
+    r.pitch_scale = drives["head_pitch"]["scale"]
+    with torch.inference_mode():
+      if r.motion is not r.motion_cmd.motion or r.motion.time_step_total != len(
+        channel
+      ):
+        raise ValueError("unshared motion loader")
+      r.motion.joint_pos[:, PITCH].copy_(torch.from_numpy(channel[:, 0]))
+      r.motion.joint_vel[:, PITCH].copy_(torch.from_numpy(channel[:, 1]))
   ratio = Ratio(0.4)
   r.env.reset()
   r._seed_sim_history()
@@ -171,6 +260,8 @@ def run(args):
       raise ValueError("archive uncheckpointed tail before resume")
   else:
     initialize(r, args.parent, identity)
+    if args.pitch:
+      adapt_pitch_norm(r, channel, r.pitch_scale)
     start = 0
     (out / "config.json").write_text(json.dumps(identity, indent=2))
   print(
@@ -202,6 +293,8 @@ def run(args):
       for opt in optimizers(r):
         opt.param_groups[0]["lr"].fill_(lr)
       logs = update(r)
+      if args.pitch:
+        logs["pitch_aux_loss"] = logs.pop("Policy/bc_loss")
     with torch.no_grad():
       data = robot.data
       contact = data.geom_pos_w[:, feet, 2] < 0.008
@@ -277,6 +370,9 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   for key in ("motion", "asset", "parent", "out"):
     parser.add_argument(key, type=Path)
+  parser.add_argument("--pitch", type=Path)
+  parser.add_argument("--transfer-step", type=int)
+  parser.add_argument("--transfer-sha")
   parser.add_argument("--deadline", type=int, required=True)
   parser.add_argument("--until", type=int, default=STEPS)
   parser.add_argument("--resume", action="store_true")
