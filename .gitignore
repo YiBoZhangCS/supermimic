@@ -218,3 +218,12 @@ __marimo__/
 **/logs/
 **/wandb/*
 **/artifacts/
+
+# Local experiment products
+*.pt
+*.onnx
+*.mp4
+*.npz
+*.npy
+*.jsonl
+runs/

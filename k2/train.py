@@ -1,0 +1,254 @@
+"""K2 GenCoord constrained fine-tune. Uses the frozen K2 task, replay and checkpoint I/O."""
+
+import argparse
+import json
+import math
+import os
+import signal
+import subprocess
+import time
+from dataclasses import asdict
+from hashlib import file_digest
+from pathlib import Path
+
+import torch
+from supersonic.actuation import profile
+from supersonic.asset import BODY30, REST, SHA
+from supersonic.ik import model
+from supersonic.rapid import verify_pack
+from supersonic.smoke import build, update
+from supersonic.train import optimizers, paper_adam, resume, save
+
+from k2.contract import Envelope, lag_batch, specification
+from supermimic.runners.supermimic_runner import Ratio, SuperMimicRunner
+
+PARENT = "322e89a79ec17fab69203a1e25d3d839d98d2c83f04aebdd9dfb049378c597aa"
+STEPS, DECAY, INTERVAL = 120000, 80000, 5000
+LR, MIN_LR = 3e-5, 5e-6
+
+
+class Runner(SuperMimicRunner):
+  def configure(self, contract):
+    self.envelope = Envelope(contract).to(self.device)
+    self.alpha = lag_batch(self.env.num_envs, self.device)
+    self.imagined_alpha = lag_batch(self.cfg.policy.batch_size, self.device)
+    self.policy_learner._rollout_actor = self.imagined
+
+  def imagined(self, obs):
+    proposed = self.policy_learner.actor(obs)
+    return self.envelope.simulate(
+      proposed, self.wm_env.last_actions, self.imagined_alpha
+    )
+
+  def _step_and_store(self, actions, *args, **kwargs):
+    prev = self.action_manager.action
+    proposed = actions + 0.1 * torch.randn_like(actions)
+    applied = self.envelope.simulate(proposed, prev, self.alpha)
+    self.bound_fraction = (
+      ((applied == self.envelope.low) | (applied == self.envelope.high)).float().mean()
+    )
+    result = super()._step_and_store(applied, *args, **kwargs)
+    self.last_reward = result[1]
+    return result
+
+
+def plain(value):
+  return json.loads(json.dumps(value, allow_nan=False))
+
+
+def initialize(r, path, identity):
+  with path.open("rb") as f:
+    if file_digest(f, "sha256").hexdigest() != PARENT:
+      raise ValueError("unexpected training parent")
+  src = torch.load(path, weights_only=True, map_location="cpu", mmap=True)
+  if src["step"] != 230000:
+    raise ValueError("parent step")
+  for key in ("asset", "drives", "data", "torch"):
+    if identity[key] != src["identity"][key]:
+      raise ValueError("parent mismatch: " + key)
+  for key, value in identity["cfg"].items():
+    if (
+      key not in ("max_iterations", "save_interval")
+      and src["identity"]["cfg"][key] != value
+    ):
+      raise ValueError("changed configuration: " + key)
+  r._wm.load_bundle(src["wm"])
+  r.policy_learner.actor.load_state_dict(src["actor"])
+  r.policy_learner.critic.load_state_dict(src["critic"])
+  for opt, params in zip(optimizers(r), src["optim"], strict=True):
+    opt.load_state_dict(params)
+    opt.param_groups[0]["lr"] = opt.param_groups[0]["lr"].to(r.device)
+  # Start a fresh constrained distribution. Do not reuse unconstrained histories,
+  # transitions, simulation state, sampler, RNG or the parent learning-rate clock.
+  print("parent", src["identity"]["sha"], src["step"], flush=True)
+
+
+def run(args):
+  if torch.cuda.device_count() != 1:
+    raise RuntimeError("select exactly one authorized GPU")
+  meta = verify_pack(args.motion)
+  out = args.out
+  out.mkdir(exist_ok=args.resume)
+  r = build(args, Runner)
+  paper_adam(r)
+  r.cfg.max_iterations, r.cfg.save_interval = STEPS, INTERVAL
+  e = r.env.unwrapped
+  robot = e.scene["robot"]
+  if tuple(robot.joint_names) != BODY30 or abs(e.step_dt - 0.02) > 1e-8:
+    raise ValueError("joint order or control interval")
+  m = model(args.asset)
+  drives = profile(m)
+  contract = specification(m, BODY30, REST, drives)
+  r.configure(contract)
+  limits = torch.tensor([v["effort"] for v in drives.values()], device=r.device)
+  feet = [i for i, n in enumerate(robot.geom_names) if "_foot" in n]
+  if len(feet) != 8:
+    raise ValueError("missing foot points")
+  identity = plain(
+    dict(
+      data=meta,
+      asset=SHA,
+      drives=drives,
+      seed=args.seed,
+      sha=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip(),
+      k2_adapter=os.environ["K2_ADAPTER_SHA"],
+      cfg=asdict(r.cfg),
+      gpu=torch.cuda.get_device_name(),
+      torch=str(torch.__version__),
+      parent={
+        "step": 230000,
+        "sha256": PARENT,
+        "transfer": ["wm", "actor", "critic", "optim"],
+      },
+      contract=contract,
+      profile="k2-limited",
+      envs=r.env.num_envs,
+      ratio=0.4,
+      cosine_steps=DECAY,
+      lr=LR,
+      min_lr=MIN_LR,
+      save_interval=INTERVAL,
+    )
+  )
+  ratio = Ratio(0.4)
+  r.env.reset()
+  r._seed_sim_history()
+  if args.resume:
+    if json.loads((out / "config.json").read_text()) != identity:
+      raise ValueError("config mismatch")
+    start = resume(r, out / "resume.pt", identity, ratio)
+    rows = (out / "metrics.jsonl").read_text().splitlines()
+    if json.loads(rows[-1])["step"] != start:
+      raise ValueError("archive uncheckpointed tail before resume")
+  else:
+    initialize(r, args.parent, identity)
+    start = 0
+    (out / "config.json").write_text(json.dumps(identity, indent=2))
+  print(
+    "begin",
+    start,
+    "envs",
+    r.env.num_envs,
+    "frames",
+    r.motion.time_step_total,
+    flush=True,
+  )
+  modules = {
+    "world": r._dynamics,
+    "actor": r.policy_learner.actor,
+    "critic": r.policy_learner.critic,
+  }
+  before = {
+    k: [p.detach().clone() for p in mod.parameters()] for k, mod in modules.items()
+  }
+  stopping = []
+  for sig in (signal.SIGINT, signal.SIGTERM):
+    signal.signal(sig, lambda signum, frame: stopping.append(str(signum)))
+  window, logs = [], {}
+  then, last = time.monotonic(), start
+  for step in range(start, STEPS):
+    r.step()
+    lr = MIN_LR + (LR - MIN_LR) * (1 + math.cos(math.pi * min(step / DECAY, 1))) / 2
+    if ratio(step) and r.replay_buffer.num_transitions >= 8:
+      for opt in optimizers(r):
+        opt.param_groups[0]["lr"].fill_(lr)
+      logs = update(r)
+    with torch.no_grad():
+      data = robot.data
+      contact = data.geom_pos_w[:, feet, 2] < 0.008
+      slip = data.geom_lin_vel_w[:, feet, :2].norm(dim=-1)
+      window.append(
+        torch.stack(
+          [
+            r.last_reward.mean(),
+            e.termination_manager.terminated.float().mean(),
+            r.motion_cmd.metrics["error_body_pos"].mean(),
+            (data.actuator_force.abs() >= 0.99 * limits).float().mean(),
+            (slip * contact).sum() / contact.sum().clamp_min(1),
+            r.bound_fraction,
+          ]
+        )
+      )
+    it = step + 1
+    if it == start + 50:
+      delta = {
+        name: float(
+          torch.stack(
+            [
+              (p.detach() - q).abs().max()
+              for p, q in zip(mod.parameters(), before[name], strict=True)
+            ]
+          ).max()
+        )
+        for name, mod in modules.items()
+      }
+      if not all(math.isfinite(v) and v > 0 for v in delta.values()):
+        raise RuntimeError(delta)
+      (out / f"parameter-delta-{it}.json").write_text(json.dumps(delta))
+      print("parameter delta", delta, flush=True)
+      before.clear()
+    if it >= args.until or time.time() >= args.deadline - 90 or (out / "STOP").exists():
+      stopping.append("limit")
+    if it % 100 == 0 or it - start in (1, 10, 20, 50, 250) or it == STEPS or stopping:
+      v = torch.stack(window).mean(0).tolist()
+      window.clear()
+      now = time.monotonic()
+      row = dict(
+        step=it,
+        lr=lr,
+        loss=float(logs["Loss/state"]) if logs else None,
+        physical_step_reward=v[0],
+        termination_rate=v[1],
+        body_error_m=v[2],
+        torque_limit_fraction=v[3],
+        near_floor_slip_m_s=v[4],
+        target_bound_fraction=v[5],
+        env_steps_s=(it - last) * r.env.num_envs / (now - then),
+        peak_gib=torch.cuda.max_memory_allocated() / 2**30,
+        reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
+        **{k: float(value) for k, value in logs.items()},
+      )
+      text = json.dumps(row, allow_nan=False)
+      with (out / "metrics.jsonl").open("a") as f:
+        f.write(text + "\n")
+      print(text, flush=True)
+      last, then = it, now
+    if it % INTERVAL == 0 or it in (500, STEPS) or stopping:
+      save(r, out, it, identity, ratio)
+      if it % 20000 == 0 or stopping or it == STEPS:
+        os.link(out / "resume.pt", out / f"resume-{it:06}.pt")
+      if stopping:
+        print("stopped", it, stopping, flush=True)
+        break
+  r.env.close()
+
+
+if __name__ == "__main__":
+  parser = argparse.ArgumentParser()
+  for key in ("motion", "asset", "parent", "out"):
+    parser.add_argument(key, type=Path)
+  parser.add_argument("--deadline", type=int, required=True)
+  parser.add_argument("--until", type=int, default=STEPS)
+  parser.add_argument("--resume", action="store_true")
+  parser.set_defaults(robot="K2", calibration=None, formal=True, seed=1213)
+  run(parser.parse_args())
