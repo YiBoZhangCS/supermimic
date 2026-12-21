@@ -83,6 +83,34 @@ def initialize(r, path, identity):
   print("parent", src["identity"]["sha"], src["step"], flush=True)
 
 
+@torch.no_grad()
+def snapshot(r):
+  obs = r.env.get_observations()
+  return {name: obs[name].detach().cpu() for name in ("actor", "full_state")}
+
+
+@torch.no_grad()
+def refresh_observation(r, out, step):
+  # mjlab caches get_observations() until compute(update_history=True).
+  # Rebind a fresh snapshot of the restored state before inserting any replay.
+  e = r.env.unwrapped
+  stale = snapshot(r)
+  e.sim.sense()
+  e.obs_buf = e.observation_manager.compute(update_history=True)
+  refreshed = snapshot(r)
+  expected = torch.load(
+    out / f"obs-{step:06}.pt", weights_only=True, map_location="cpu"
+  )
+  diff = {
+    label: {k: float((value[k] - expected[k]).abs().max()) for k in expected}
+    for label, value in [("cached", stale), ("refreshed", refreshed)]
+  }
+  print("resume observation max absolute error", diff, flush=True)
+  (out / f"resume-check-{step:06}.json").write_text(json.dumps(diff, allow_nan=False))
+  for key in expected:
+    torch.testing.assert_close(refreshed[key], expected[key], atol=2e-5, rtol=1e-5)
+
+
 def run(args):
   if torch.cuda.device_count() != 1:
     raise RuntimeError("select exactly one authorized GPU")
@@ -137,6 +165,7 @@ def run(args):
     if json.loads((out / "config.json").read_text()) != identity:
       raise ValueError("config mismatch")
     start = resume(r, out / "resume.pt", identity, ratio)
+    refresh_observation(r, out, start)
     rows = (out / "metrics.jsonl").read_text().splitlines()
     if json.loads(rows[-1])["step"] != start:
       raise ValueError("archive uncheckpointed tail before resume")
@@ -234,6 +263,7 @@ def run(args):
       print(text, flush=True)
       last, then = it, now
     if it % INTERVAL == 0 or it in (500, STEPS) or stopping:
+      torch.save(snapshot(r), out / f"obs-{it:06}.pt")
       save(r, out, it, identity, ratio)
       if it % 20000 == 0 or stopping or it == STEPS:
         os.link(out / "resume.pt", out / f"resume-{it:06}.pt")
