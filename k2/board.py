@@ -5,6 +5,7 @@ import hashlib
 import importlib.util
 import json
 import re
+import time
 from http.server import ThreadingHTTPServer
 from pathlib import Path
 
@@ -15,7 +16,7 @@ PANEL = """
 <div class="muted" id="progress"></div>
 <div id="demo" style="display:flex;gap:12px;flex-wrap:wrap"></div>
 <div style="overflow:auto"><table><thead><tr><th>新增步数</th><th>评估集</th><th>到末帧</th>
-<th>平均归一化回报</th><th>双腕 P95 中位数</th><th>足滑中位数</th><th>限幅中位数</th>
+<th>延迟 20 ms 到末帧</th><th>平均归一化回报</th><th>双腕 P95 中位数</th><th>足滑中位数</th><th>限幅中位数</th>
 </tr></thead><tbody id="scores"></tbody></table></div>
 <div class="muted">0 步为旧 230k 策略加相同目标限幅。选模使用固定训练子集。到末帧只代表未触发终止条件。全部结果均为仿真。</div>
 </section>
@@ -26,19 +27,20 @@ async function k2refresh(){
  document.getElementById('progress').textContent=info.status+' · GPU 5 · '+(remaining ? '预算窗口剩余 '+remaining+' 分钟':'本轮预算窗口已结束')+' · 训练步数从迁移后重新计数';
  const rows=info.reports.map(r=>{
    const tr=document.createElement('tr');
-   for (const val of [r.step, r.split==='test'?'留出':'选模', r.finished+'/'+r.total,
+   for (const val of [r.step, r.split==='test'?'留出':'选模', r.finished+'/'+r.total, r.delayed ? r.delayed.finished+'/'+r.delayed.total : "—",
     r.mean_return.toFixed(4), (r.wrist*100).toFixed(2)+' cm',(r.slip*100).toFixed(2)+' cm/s',(r.saturation*100).toFixed(2)+'%']){
     const td=document.createElement('td');td.textContent=val;tr.append(td);
    }return tr;
  });
  document.getElementById('scores').replaceChildren(...rows);
  const box=document.getElementById('demo');
+ if (box.dataset.release!==info.release) {box.replaceChildren();box.dataset.release=info.release;}
  for (const [name,label] of Object.entries(info.videos)){
    if(document.getElementById('v-'+name))continue;
    const div=document.createElement('div');div.style='flex:1 1 320px;max-width:680px;margin:12px 0';
    div.textContent=label;
    const v=document.createElement('video');v.controls=true;v.muted=true;v.id='v-'+name;v.preload='metadata';
-   v.style='width:100%;display:block;margin-top:6px';v.src='/video/'+name+'.mp4';
+   v.style='width:100%;display:block;margin-top:6px';v.src='/video/'+info.release+'/'+name+'.mp4';
    div.append(v);box.append(div);
  }
 }
@@ -51,7 +53,7 @@ MOVIES = {
   "standwalk": "03 站立到迈步",
   "reach": "04 伸手",
   "walk": "05 行走",
-  "down_fail": "06 高难动作与失败分析",
+  "down_fail": "06 向下探取",
 }
 
 
@@ -79,20 +81,29 @@ def main():
   logs = run.parents[1] / "logs"
   deadline = int((logs / (run.name + ".deadline")).read_text())
 
+  def movie_path(release):
+    return run / ("demo" if release == "final" else "video-500")
+
   class Handler(board.make_handler(run, run)):
     def do_GET(self):
       if self.path == "/k2":
         reports = [
-          json.loads(s.read_text()) for s in (run / "evals").glob("*/*/summary.json")
+          json.loads(s.read_text())
+          for s in (run / "evals").glob("*/[0-9]*/summary.json")
         ]
+        release = "final" if (run / "demo").is_dir() else "preview"
         videos = {
-          k: v for k, v in MOVIES.items() if (run / "demo" / (k + ".mp4")).is_file()
+          k: ("500 步预览 · " if release == "preview" else "") + v
+          for k, v in MOVIES.items()
+          if (movie_path(release) / (k + ".mp4")).is_file()
         }
         final = logs / (run.name + ".final")
         status = (
           "训练进程已退出，退出码 " + final.read_text().strip()
           if final.exists()
-          else "等待训练进程退出记录"
+          else "近期有训练更新"
+          if time.time() - (run / "metrics.jsonl").stat().st_mtime < 180
+          else "超过 3 分钟无新指标，请检查日志"
         )
         self._send(
           json.dumps(
@@ -103,14 +114,15 @@ def main():
                 reports, key=lambda x: (x["split"], x["step"]), reverse=True
               ),
               videos=videos,
+              release=release,
             )
           ),
           "application/json",
         )
         return
-      match = re.fullmatch(r"/video/([a-z_]+)\.mp4", self.path)
-      if match and match[1] in MOVIES:
-        path = run / "demo" / (match[1] + ".mp4")
+      match = re.fullmatch(r"/video/(preview|final)/([a-z_]+)\.mp4", self.path)
+      if match and match[2] in MOVIES:
+        path = movie_path(match[1]) / (match[2] + ".mp4")
         if not path.is_file() or path.is_symlink():
           return self.send_error(404)
         size = path.stat().st_size
