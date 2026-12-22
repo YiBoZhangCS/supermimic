@@ -91,6 +91,8 @@ def test_ground_readback_detects_load_gap_and_rejects_stale_or_changed_data():
     )
   r = summarize(records)
   assert r["motor_output"] is False
+  assert r["mode8_position_commands"] == 28
+  assert r["mode9_pd_commands"] == 0
   np.testing.assert_allclose(r["knee_effort_difference_lr"], [14, 20])
   with pytest.raises(ValueError):
     summarize([records[0]] * 500)

@@ -72,6 +72,8 @@ def summarize(records):
   predicted = -30.0 * body[:, knee, 2]
   return dict(
     motor_output=False,
+    mode8_position_commands=int(np.count_nonzero(cmd[:, 0] == 8)),
+    mode9_pd_commands=int(np.count_nonzero(cmd[:, 0] == 9)),
     static_samples=len(states),
     max_tracking_error_rad=float(delta.max()),
     imu_rp_mean_rad=imu[:, 6:8].mean(axis=0, dtype=float).tolist(),
@@ -84,5 +86,9 @@ def summarize(records):
 if __name__ == "__main__":
   samples = snapshots()
   result = summarize(samples)
+  print(
+    f"SIMPLE 命令区 · 主关节模式 8 位置 {result['mode8_position_commands']} 轴，"
+    f"模式 9 PD {result['mode9_pd_commands']} 轴，头部 2 轴另计。当前为位置保持。"
+  )
   print("左、右膝顺序。effort 为 SDK 原始读数，非足底力。仅诊断，不代表允许接管。")
   print(json.dumps(dict(result, discarded=500 - len(samples)), allow_nan=False))
