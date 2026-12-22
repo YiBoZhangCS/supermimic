@@ -11,7 +11,7 @@ from supersonic.control import Drives, validate_motion
 from supersonic.rollout import predict, set_reference
 
 
-def scene(asset, params):
+def scene_xml(asset, params):
   root = ET.fromstring(xml(asset, visual=False, floor=True))
   root.find("option").attrib.update(
     iterations="30", ls_iterations="50", timestep="0.001"
@@ -36,7 +36,12 @@ def scene(asset, params):
       )
     else:
       raise ValueError(n)
-  m = mj.MjModel.from_xml_string(ET.tostring(root, encoding="unicode"))
+  root.find("compiler").attrib.pop("meshdir", None)
+  return ET.tostring(root, encoding="unicode")
+
+
+def scene(asset, params):
+  m = mj.MjModel.from_xml_string(scene_xml(asset, params))
   if (
     tuple(m.joint(i).name for i in m.actuator_trnid[:, 0]) != BODY30
     or m.nq != 37
@@ -60,6 +65,7 @@ def rollout(
   controller=None,
   interrupt=None,
   stop_requested=None,
+  feedback_lag=False,
 ):
   """Only the first frame initializes physics. All remaining steps use feedback."""
   validate_motion(x)
@@ -82,6 +88,7 @@ def rollout(
   reason = "motion_end"
   onnx_diff = 0.0
   pending = None
+  prior_q, prior_v = d.qpos[7:].copy(), d.qvel[6:].copy()
   count = len(x["joint_pos"])
   if abs(m.opt.timestep - 0.001) > 1e-9:
     raise ValueError("wrong servo clock")
@@ -161,7 +168,12 @@ def rollout(
     target = drives.target(action)
     targets.append(target.copy())
     for sub in range(20):
-      raw, limited = drives.pd(target, d.qpos[7:], d.qvel[6:])
+      if feedback_lag:
+        raw, limited = drives.pd(target, prior_q, prior_v)
+        prior_q[:] = d.qpos[7:]
+        prior_v[:] = d.qvel[6:]
+      else:
+        raw, limited = drives.pd(target, d.qpos[7:], d.qvel[6:])
       d.ctrl[:] = np.where(pos, target, limited)
       if observer is not None:
         observer(t, sub, d, action, target, raw, limited)

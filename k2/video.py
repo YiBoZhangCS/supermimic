@@ -44,6 +44,7 @@ def grid(scn, center):
 
 def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
   step = meta["step"]
+  hybrid = meta.get("profile") == "hybrid-bench"
   with np.load(folder / (name + ".npz"), allow_pickle=False) as x:
     trace = x["trace"]
     reference = np.c_[x["root"], x["wxyz"], x["q"]]
@@ -107,7 +108,11 @@ def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
         )
         draw.text(
           (498, 7),
-          f"物理闭环    ·    SuperMimic   +{step:,}",
+          (
+            f"全身闭环仿真  /  22 PD + 8 位置  ·  {step:,}"
+            if hybrid
+            else f"物理闭环    ·    SuperMimic   +{step:,}"
+          ),
           font=large,
           fill="#72e0cb",
         )
@@ -140,6 +145,12 @@ def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
           if stats["reason"] == "motion_end"
           else f"提前终止   {stats['reason']}"
         )
+        if hybrid and stats["reason"] == "motion_end":
+          label = (
+            "接管"
+            if i < 25
+            else ("轨迹跟踪" if i < stats["motion_frames"] - 1 else "双脚支撑回位")
+          )
         draw.text(
           (940, 504),
           label + "     ·     50 Hz",

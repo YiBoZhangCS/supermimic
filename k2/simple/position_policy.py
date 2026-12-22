@@ -21,6 +21,7 @@ BUNDLE_HASH = "e9b95924f4bf5c88d2c4def8b518c43b41744c4aa14c2fdb121b6a81d25099fc"
 ACTOR_HASH = "dbbac28a981155fac3126035f14120ca4d25f574c950129b82408e147b913adb"
 CAP = np.array([0.040, 0.075, 0.060, 0.075, 0.060])
 SLEW = np.array([0.027, 0.052, 0.043, 0.052, 0.043])
+PAIR_CAP = np.array([0.0, 0.045, 0.035, 0.045, 0.035])
 MOVED = [2, 3, 4, 8, 9, 10, 12, 15, 19, 22]
 
 
@@ -49,6 +50,9 @@ def targets(start, g):
 class PositionPolicy:
   def __init__(self, folder, name):
     folder = Path(folder)
+    self.pair = name == "pair"
+    if self.pair:
+      name = "bend"
     check(name in ("bend", "alternate"), "not a stationary reference")
     check(
       digest(folder / "manifest.json") == BUNDLE_HASH
@@ -150,6 +154,9 @@ class PositionPolicy:
       request = np.clip(
         np.r_[0.5 * (delta[3] + delta[9]), delta[[16, 19, 23, 26]]], 0.0, CAP
       )
+      if self.pair:
+        # Isolate shoulder and elbow pitch from the small bilateral reference.
+        request = np.minimum(request, PAIR_CAP)
     else:
       request = np.zeros(5)
     if self.frame == 0:

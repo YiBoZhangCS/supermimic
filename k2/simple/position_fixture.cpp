@@ -61,11 +61,18 @@ int main(){
       bad[0]=v;rejects([&]{project(c,{},bad,.02);});
     }
     rejects([&]{project(c,{},{},.05);});
-    auto out=project(c,{},{.0006,.001,.0007,.0008,.0005},.02);
+#ifdef K2_ARM_PAIR
+    rejects([&]{project(c,{},{.0001,0,0,0,0},.02);});
+    rejects([&]{project(c,{0,.045,0,0,0},{0,.0451,0,0,0},.02);});
+    constexpr double knee=0;
+#else
+    constexpr double knee=.0006;
+#endif
+    auto out=project(c,{},{knee,.001,.0007,.0008,.0005},.02);
     for(int j=0;j<28;j++){
       auto& motor_out=motor(out,j);
       double delta=motor_out.position-motor(c,j).position;
-      double expected=(j==2 ||j==4||j==8||j==10)?-.0003:(j==3||j==9)?.0006:
+      double expected=(j==2 ||j==4||j==8||j==10)?-.5*knee:(j==3||j==9)?knee:
         j==12?.001:j==15?.0007:j==19?.0008:j==22?.0005:0;
       assert(std::abs(delta-expected)<1e-7);
       motor_out.position=motor(c,j).position;

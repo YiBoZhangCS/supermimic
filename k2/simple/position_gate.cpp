@@ -55,6 +55,10 @@ void feedback(Command& target,const State& s,const ImuData& imu,double tolerance
     auto& q=axis(s,i);
     check(std::isfinite(q.position) && std::abs(q.speed)<.45 &&
           std::isfinite(q.torque),"invalid or fast feedback");
+#ifdef K2_ARM_PAIR
+    if(i!=12 && i!=15 && i!=19 && i!=22)
+      check(std::abs(q.position-motor(target,i).position)<.003,"stationary joint deviation");
+#endif
     check(std::abs(q.position-motor(target,i).position)<tolerance,"joint tracking error");
   }
   for(auto& h:s.allHeadMotorsStateData.headMotorState)
@@ -83,13 +87,23 @@ Command project(const Command& base,const Goal& old,const Goal& req,double dt) {
     check(std::abs(req[i]-old[i])<=rates[i]*std::min(dt,.02)+1e-8,"step bound");
   }
   Command out=base;
+#ifdef K2_ARM_PAIR
+  constexpr double pair_caps[]={0,.045,.035,.045,.035};
+  for(int i=0;i<5;i++) check(req[i]<=pair_caps[i],"arm-only bound");
+#else
   for(int leg:{0,6}){
     motor(out,leg+2).position-=float(.5*req[0]);
     motor(out,leg+3).position+=float(req[0]);
     motor(out,leg+4).position-=float(.5*req[0]);
   }
+#endif
   int j=1;
   for(int i:{12,15,19,22}) motor(out,i).position+=float(req[j++]);
+#ifdef K2_ARM_PAIR
+  Command audit=base;
+  for(int i:{12,15,19,22}) motor(audit,i).position=motor(out,i).position;
+  check(std::memcmp(&audit,&out,sizeof(out))==0,"unexpected non-arm command");
+#endif
   return out;
 }
 

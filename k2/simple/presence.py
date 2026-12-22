@@ -116,7 +116,7 @@ if __name__ == "__main__":
   p = argparse.ArgumentParser(allow_abbrev=False)
   p.add_argument("--serve")
   p.add_argument("--folder")
-  p.add_argument("--case", choices=("bend", "alternate"))
+  p.add_argument("--case", choices=("bend", "alternate", "pair"))
   p.add_argument("--live", action="store_true")
   args = p.parse_args()
   if args.serve:

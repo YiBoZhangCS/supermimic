@@ -96,17 +96,18 @@ class Gate:
 
 
 @contextlib.contextmanager
-def connect(*, fixture=False):
+def connect(*, fixture=False, pair=False):
+  stem = "pair" if pair else "position"
   # Only this native helper opens the vendor semaphores. It drops uid/gid
   # before attaching to IPC. No Python/ONNX process runs under sudo.
   proc = subprocess.Popen(
-    [str(ROOT / "position_fixture")]
+    [str(ROOT / (stem + "_fixture"))]
     if fixture
     else [
       "/usr/bin/sudo",
       "-n",
       "--",
-      str(ROOT / "position_gate"),
+      str(ROOT / (stem + "_gate")),
       "--supervised-positions",
     ],
     stdin=subprocess.PIPE,
@@ -134,9 +135,14 @@ def operator(name):
   check(sys.stdin.isatty() and sys.stdout.isatty(), "interactive terminal required")
   fd = sys.stdin.fileno()
   phrase = "K2 " + name.upper()
-  print(
-    "真机 SIMPLE 双腿与双臂。仅限已承载吊挂、运动区清空、独立急停有人值守、无其他写端。"
-  )
+  if name == "pair":
+    print(
+      "SIMPLE 双脚承重。仅动双肩与肘，保持腿、腰与头。防跌保护、清场、空手、独立急停值守、无其他控制端。"
+    )
+  else:
+    print(
+      "真机 SIMPLE 双腿与双臂。仅限已承载吊挂、运动区清空、独立急停有人值守、无其他写端。"
+    )
   print("确认后开始一次。运动中按任意键停止后续目标，当前目标仍可能被执行。")
   check(input(f"输入 {phrase} 并回车启动 > ") == phrase, "operator cancelled")
   original = termios.tcgetattr(fd)
@@ -234,10 +240,17 @@ def cycle(policy, gate, health, stop, log, clock=time.monotonic_ns):
         if np.max(np.ptp(a, axis=0)) < 0.003 and np.max(abs(a - policy.start)) < 0.003:
           health()
           check(not stop.is_set(), "operator stop")
-          check(
-            np.min(peak[[3, 9]]) > 0.005 and np.min(peak[[12, 19]]) > 0.008,
-            "both legs and arms did not show expected travel",
-          )
+          if policy.pair:
+            check(
+              np.min(peak[[12, 15, 19, 22]]) > 0.008
+              and np.max(np.delete(peak, [12, 15, 19, 22])) < 0.003,
+              "arm travel or stationary axes not confirmed",
+            )
+          else:
+            check(
+              np.min(peak[[3, 9]]) > 0.005 and np.min(peak[[12, 19]]) > 0.008,
+              "both legs and arms did not show expected travel",
+            )
           return dict(
             frames=frame + 1,
             discarded=dropped,
@@ -252,7 +265,7 @@ def cycle(policy, gate, health, stop, log, clock=time.monotonic_ns):
 
 def main():
   p = argparse.ArgumentParser(allow_abbrev=False)
-  p.add_argument("case", choices=("bend", "alternate"))
+  p.add_argument("case", choices=("bend", "alternate", "pair"))
   p.add_argument("--execute", action="store_true")
   p.add_argument("--link", required=True)
   a = p.parse_args()
@@ -272,7 +285,7 @@ def main():
     print("SIMPLE 160 · 28 个驱动无故障 · 开始无动作计时预检", flush=True)
     test_log = []
     try:
-      with connect(fixture=True) as offline:
+      with connect(fixture=True, pair=policy.pair) as offline:
         stats = cycle(policy, offline, health, threading.Event(), test_log)
     except Exception as exc:
       raise SystemExit(
@@ -295,7 +308,7 @@ def main():
     try:
       with operator(a.case) as stopped:
         health()
-        with connect() as gate:
+        with connect(pair=policy.pair) as gate:
           result = cycle(policy, gate, health, stopped, log)
       health()
     finally:

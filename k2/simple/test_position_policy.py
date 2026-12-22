@@ -156,3 +156,19 @@ def test_stale_terminal(tmp_path):
     f.write(struct.pack("<q", time.monotonic_ns()))
     f.flush()
     recent(f)
+
+
+@pytest.mark.skipif(
+  not (ROOT / "manifest.json").is_file(), reason="requires selected 30k actor"
+)
+def test_ground_pair_keeps_26_goals():
+  from k2.simple.position_policy import PAIR_CAP
+
+  actor = PositionPolicy(ROOT, "pair")
+  clock = Clock()
+  g = Feedback(actor, clock)
+  result = cycle(actor, g, clock, clock, [], clock)
+  assert not np.any(np.delete(result["peak_rad"], [12, 15, 19, 22]))
+  assert np.all(np.max(g.history, axis=0) <= PAIR_CAP)
+  assert not np.any(g.history[-1]) and result["home_error"] < 0.003
+  assert min(np.array(result["peak_rad"])[[12, 15, 19, 22]]) > 0.008

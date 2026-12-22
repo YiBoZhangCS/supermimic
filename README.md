@@ -1,8 +1,8 @@
 # SuperMimic
 
-**[K2 全身实机部署](docs/K2-SIMPLE部署.md)** · [厂商接口与联调验收](docs/K2-SIMPLE联调.md) · [评估与续训](docs/K2-SIMPLE评估与续训.md) · [看板](http://127.0.0.1:17872/)
+**[K2 冷启动与落地预检](docs/K2-SIMPLE部署.md)** · [厂商接口与联调验收](docs/K2-SIMPLE联调.md) · [评估与续训](docs/K2-SIMPLE评估与续训.md) · [看板](http://127.0.0.1:17872/)
 
-[K2 全身跟踪架构](docs/K2架构.md) · [前一轮受限目标实验手册](docs/K2运行手册.md)
+[22 PD + 8 位置全身仿真与停止验证](docs/K2-全身混合控制.md) · [K2 全身跟踪架构](docs/K2架构.md) · [前一轮受限目标实验手册](docs/K2运行手册.md)
 
 [Project page](https://supermimic.github.io) | [Paper](https://arxiv.org/abs/2610.28480)
 

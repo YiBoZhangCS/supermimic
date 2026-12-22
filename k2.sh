@@ -1,12 +1,14 @@
 #!/bin/bash
-# Developer workstation. Only explicit, interactive arm and mode actions can move K2.
+# Developer workstation. Arm, mode and legacy rollout actions require interaction.
 set -euo pipefail
 cd -- "$(dirname -- "$0")"
 export PYTHONDONTWRITEBYTECODE=1
 ssh_cmd=(ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=7)
 mode() {
-  local code
-  code=$(python3 -c 'import pathlib,shlex;print(shlex.quote(pathlib.Path("k2/simple/mode.py").read_text()))')
+  local code module=mode
+  if [[ $2 == boot-check || $2 == prepare ]]; then module=boot; fi
+  if [[ $2 == ground-check ]]; then module=ground_readback; fi
+  code=$(python3 -c 'import pathlib,shlex,sys;print(shlex.quote(pathlib.Path(sys.argv[1]).read_text()))' "k2/simple/$module.py")
   "${ssh_cmd[@]}" "$1" kepler "set -eo pipefail
     cd /home/kepler/zyb/simple-1222
     umask 077
@@ -16,12 +18,22 @@ mode() {
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_IPV4_INTERFACE=enp6s0 CYCLONEDDS_URI=file:///home/kepler/.ros/cyclonedds.xml ROS_DOMAIN_ID=48
     exec /usr/bin/python3 -sB -c $code $2"
 }
-[[ $# == 1 || ( $# == 2 && ( $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh status | rollout-check [bend|alternate] | rollout bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
+[[ $# == 1 || ( $# == 2 && ( $1 == pd-check || $1 == hybrid-check || $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh boot-check | prepare | status | ground-check | pd-check 动作名 | hybrid-check shift_press|wave_arc | rollout-check [pair|bend|alternate] | rollout pair|bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
 case "$1" in
+  boot-check) mode -T boot-check ;;
+  prepare) mode -t prepare; mode -T status ;;
+  ground-check)
+    mode -T check-simple
+    mode -T ground-check
+    mode -T check-simple ;;
   status)
     "${ssh_cmd[@]}" -T kepler 'for s in ethercat kepler-imu kepler-k2-control-node kepler-control-api kepler-humanoid-rl; do echo "$s $(systemctl is-active "$s.service")"; done
       ps -C control_node,full_body_stream,humanoid_rl_node,upper_body_tcp_,full_body_tcp_s -o comm=
-      if systemctl is-active --quiet ethercat; then ethercat slaves | awk "{print \$3,\$4}" | sort | uniq -c; fi'
+      if systemctl is-active --quiet ethercat; then ethercat slaves | awk "{print \$3,\$4}" | sort | uniq -c; fi
+      if systemctl is-active --quiet kepler-humanoid-rl; then
+        echo "厂商 RL 在运行。先 ./k2.sh boot-check 确认空闲，再 ./k2.sh prepare"
+        exit 1
+      fi'
     mode -T status ;;
   home-check|home|lower|lift|lift-check)
     mode -T status
@@ -57,19 +69,65 @@ case "$1" in
       arm-return) exec "${ssh_cmd[@]}" -t kepler-orin "cd $dir && bash arm_trial.sh return --execute" ;;
     esac ;;
   simple|stand) mode -t "$1" ;;
+  pd-check)
+    case "${2:-}" in
+      neutral|lift|bend|alternate|reach_turn|open_close|shift_press|wave_arc) ;;
+      *) echo '指定 neutral、lift、bend、alternate、reach_turn、open_close、shift_press 或 wave_arc' >&2; exit 2 ;;
+    esac
+    echo '全身 PD 板端隔离测试。使用落地静态样本初始化，反馈来自板载 MuJoCo，不写电机。'
+    "${ssh_cmd[@]}" -T kepler "set -eo pipefail
+      cd /home/kepler/zyb/simple-1222/pd-2b05c5c00f9f
+      test \$(pwd -P) = /home/kepler/zyb/simple-1222/pd-2b05c5c00f9f
+      echo '2b05c5c00f9fa264a7a83ed548aeda393a69cc8ebf097876330587aa8b8a6e9d  checksums' | sha256sum --quiet -c -
+      sha256sum --quiet -c checksums
+      umask 077
+      exec 9>../.position-rollout.lock
+      flock -n 9 || { echo '已有策略进程'; exit 2; }
+      export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
+      unset PYTHONPATH
+      exec taskset -c 1,3 /home/kepler/miniconda3/envs/supersonic/bin/python -B pd_station.py $2 complete --paced" ;;
+  hybrid-check)
+    case "${2:-}" in shift_press|wave_arc) ;; *) echo '指定 shift_press 或 wave_arc' >&2; exit 2 ;; esac
+    mode -T check-simple
+    echo '双脚承重仿真记录，22 PD + 8 位置。板端仅复算，不写电机。'
+    "${ssh_cmd[@]}" -T kepler "set -eo pipefail
+      cd /home/kepler/zyb/simple-1222/hybrid-0d567ed93e8f
+      test \$(pwd -P) = /home/kepler/zyb/simple-1222/hybrid-0d567ed93e8f
+      echo '0d567ed93e8f65dc065fa3ce08adad581714f8613faf0775f166892f2487ade1  checksums' |sha256sum --quiet -c -
+      sha256sum --quiet -c checksums
+      export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' PYTHONNOUSERSITE=1
+      unset PYTHONPATH
+      p=/home/kepler/miniconda3/envs/supersonic/bin/python
+      exec taskset -c 1 \$p -B hybrid_check.py $2 ground" ;;
   rollout|rollout-check)
     if [[ "$1" == rollout && $# != 2 ]]; then
-      echo "真机动作必须明确指定 bend 或 alternate" >&2
+      echo "真机动作必须明确指定。落地双臂为 pair" >&2
       exit 2
     fi
-    case "${2:-bend}" in bend|alternate) ;; *) echo "此真机入口仅支持 bend、alternate" >&2; exit 2 ;; esac
-    dir=/home/kepler/zyb/simple-1222/pos-fb5e88ff026c
+    case "${2:-bend}" in
+      pair)
+        dir=/home/kepler/zyb/simple-1222/pos-6c83650146ed
+        "${ssh_cmd[@]}" -T kepler "cd $dir && test \$(pwd -P) = $dir && sha256sum --quiet -c - <<'PIN'
+6c83650146ed7f75f6e3864027844730b046f80f9fdb56cf6df9b0329e50954f  sources.sha256
+77d041f0d3487b9672d67c55b68362ec7a3dff4b282cd082fa088db060f86104  pair_gate
+426068e5f3d76eaa4b33c50596437306facdee3b582f2bc1f325d3b7d4bd9d9e  pair_fixture
+PIN"
+        ;;
+      bend|alternate) dir=/home/kepler/zyb/simple-1222/pos-fb5e88ff026c ;;
+      *) echo "全身落地动作尚未开放电机写入。" >&2; exit 2 ;;
+    esac
     mode -T check-simple
     if [[ "$1" == rollout-check ]]; then
       exec python3 -B -m k2.simple.presence --folder "$dir" --case "${2:-bend}"
     fi
     [[ -t 0 && -t 1 ]] || { echo "真机需要交互终端" >&2; exit 2; }
-    echo 'SIMPLE 真机试验。双腿、双臂将运动。仅在可靠承载吊挂及独立急停值守下继续。'
+    if [[ $2 == pair ]]; then
+      mode -T ground-check
+      mode -T check-simple
+      echo '仅限双脚承重、可靠防跌、独立急停值守。单次双臂，腿腰头目标保持。'
+    else
+      echo 'SIMPLE 真机试验。双腿、双臂将运动。仅在可靠承载吊挂及独立急停值守下继续。'
+    fi
     python3 -B -m k2.simple.presence --folder "$dir" --case "$2" --live
     mode -T check-simple
     echo "已确认 SIMPLE 初始位。下一条需单独启动。"

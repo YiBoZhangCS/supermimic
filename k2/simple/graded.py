@@ -33,7 +33,7 @@ def motions(spec, heldout):
       yield name, x
 
 
-def make(source, heldout, out, *, medium=False):
+def make(source, heldout, out, *, medium=False, whole=False):
   meta = json.loads((source / "manifest.json").read_text())
   if (
     meta["step"] != 30000
@@ -49,7 +49,13 @@ def make(source, heldout, out, *, medium=False):
   out.mkdir(parents=True, exist_ok=False)
   for f in ("config.json", "motion.onnx", "codec.so"):
     shutil.copyfile(source / f, out / f)
-  if heldout is None:
+  if whole:
+    from k2.simple.whole_motion import NAMES, whole_reference
+
+    if heldout is not None or medium:
+      raise ValueError("ambiguous reference set")
+    refs = {k: whole_reference(cfg["contract"], k, asset) for k in NAMES}
+  elif heldout is None:
     from k2.simple.compact import standing_motions
 
     refs = dict(standing_motions(cfg["contract"], asset, medium=medium))
