@@ -2,6 +2,27 @@
 
 [当前落地预检](K2-SIMPLE部署.md) · [模型契约](K2架构.md) · [实测曲线](../../../runtime/simple-1222/live-simple/bend-measured.png)
 
+## 厂商全身位置伺服
+
+2026-12-22 22:16 现场只读复核。x86 底层仍为 SIMPLE 160，40 OP+。Orin 的 `Robot.connect(exclusive=False)` 读到 150 帧关节观测，末帧 30 轴有效且与 SDK 顺序一致。公开 API 发布的伺服能力只有 `position`，报告当前状态 `UNKNOWN`，`get_state()` 报 `StaleFeedbackError`，可用任务为空。公开状态表中没有 SIMPLE。未申请控制权、切模式、启动仿真或发运动。
+
+**厂商现成链路。** Orin 的 `/kepler/application/kpl_control_sdk_k2/kpl_control_sdk/_servo.py` 第 25–35、58–105、123–143 行定义了 30 轴弧度目标、最高 100 Hz 和会话条件。x86 的 `/kepler/application/daohang/kepler_K2_Control/src/manipulation/ruckig_py.cpp` 第 254–284、435–482、597–668 行接收整包，经滤波插值，向两腿、双臂、腰、头写位置。腿部为模式 8。入队回执不代表驱动已经执行。厂商示例 `examples/example_servo.py` 仅演示保持一组目标，不能直接跟踪 SuperMimic 参考。
+
+**切换限制。** 厂商 `examples/SDK接口说明.md` 第 85–94、276–285 行要求全身伺服处于 NONE_ALL，拥有 CONTROL，且上半身已复位成功。该文档要求切 STAND 时吊具可靠承载。现在双脚承重、绳子只作防跌，不要尝试经 STAND 强制跳转。需明确本机从 SIMPLE 恢复到公开状态机的受支持流程。两条控制路径不能同时接管。
+
+**初始姿态差异。** 机上 `ruckig_py.cpp` 第 9–18 行配置伺服 Home，接管时会主动归位。八条现有参考的首尾都是同一个 SIMPLE 站姿。下表数值单位为度，左右两侧目标相同。
+
+| 关节 | SIMPLE 参考 | 厂商伺服 Home |
+|---|---:|---:|
+| 髋 pitch | −6.88 | −4.58 |
+| 膝 pitch | 13.75 | 10.31 |
+| 踝 pitch | −6.88 | −5.73 |
+| 肩 pitch | 2.98 | 0 |
+| 肩 roll | 9.17 | 15 |
+| 肘 pitch | 5.73 | 10 |
+
+位置伺服需要按该 Home 重新定义参考的起止段、适配位置控制响应并核对实测反馈。不能把训练时用于产生力矩的虚拟平衡点作为绝对位置目标。若要保持策略的闭环含义，需要适配位置执行器并重新验证策略。参考回放只能证明动作执行。
+
 ## 2026-12-22 21:36 双脚承重的双臂联调
 
 **属于位置控制通信记录，未达到全身 PD 目标。** 用户单独授权一次双臂小幅运动并正常回位。控制机 `~/zyb/simple-1222/pos-6c83650146ed` 的原生写端只编入四个肩肘位置增量，并逐帧核对其余字段保持不变。30,000 步 ONNX 按双臂参考与保持参考的差值输出，限幅 0.045 / 0.035 rad。单独诊断时先用 `./k2.sh rollout-check pair`，仅在现场独立允许一次双臂试验时使用 `./k2.sh rollout pair`，按提示输入 `K2 PAIR`。每次需重做现场确认，旧指令没有持续授权。
