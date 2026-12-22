@@ -18,7 +18,7 @@ mode() {
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_IPV4_INTERFACE=enp6s0 CYCLONEDDS_URI=file:///home/kepler/.ros/cyclonedds.xml ROS_DOMAIN_ID=48
     exec /usr/bin/python3 -sB -c $code $2"
 }
-[[ $# == 1 || ( $# == 2 && ( $1 == pd-check || $1 == hybrid-check || $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh boot-check | prepare | status | ground-check | pd-check 动作名 | hybrid-check shift_press|wave_arc | rollout-check [pair|bend|alternate] | rollout pair|bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
+[[ $# == 1 || ( $# == 2 && ( $1 == pd-check || $1 == hybrid-check || $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh boot-check | prepare | status | ground-check | pd-check 动作名或series | hybrid-check shift_press|wave_arc | rollout-check [pair|bend|alternate] | rollout pair|bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
 case "$1" in
   boot-check) mode -T boot-check ;;
   prepare) mode -t prepare; mode -T status ;;
@@ -70,22 +70,33 @@ case "$1" in
     esac ;;
   simple|stand) mode -t "$1" ;;
   pd-check)
-    case "${2:-}" in
-      neutral|lift|bend|alternate|reach_turn|open_close|shift_press|wave_arc) ;;
-      *) echo '指定 neutral、lift、bend、alternate、reach_turn、open_close、shift_press 或 wave_arc' >&2; exit 2 ;;
-    esac
+    clips="${2:-}"
+    if [[ $clips == series ]]; then
+      clips=bend,alternate,open_close,reach_turn,shift_press,lift,wave_arc
+    fi
+    if [[ ! $clips =~ ^[a-z_]+(,[a-z_]+){0,7}$ ]]; then
+      echo '指定一个动作、series 或用英文逗号分隔的 1 至 8 个动作名' >&2
+      exit 2
+    fi
+    IFS=, read -r -a selected <<< "$clips"
+    for clip in "${selected[@]}"; do
+      case "$clip" in
+        neutral|lift|bend|alternate|reach_turn|open_close|shift_press|wave_arc) ;;
+        *) echo '动作名未收录' >&2; exit 2 ;;
+      esac
+    done
     echo '全身 PD 板端隔离测试。使用落地静态样本初始化，反馈来自板载 MuJoCo，不写电机。'
     "${ssh_cmd[@]}" -T kepler "set -eo pipefail
-      cd /home/kepler/zyb/simple-1222/pd-2b05c5c00f9f
-      test \$(pwd -P) = /home/kepler/zyb/simple-1222/pd-2b05c5c00f9f
-      echo '2b05c5c00f9fa264a7a83ed548aeda393a69cc8ebf097876330587aa8b8a6e9d  checksums' | sha256sum --quiet -c -
+      cd /home/kepler/zyb/simple-1222/pd-d590077c5c27
+      test \$(pwd -P) = /home/kepler/zyb/simple-1222/pd-d590077c5c27
+      echo 'd590077c5c270aa992f2210cf89fe4790fccb904d1779cdb3de1ac2b94662dd7  checksums' | sha256sum --quiet -c -
       sha256sum --quiet -c checksums
       umask 077
       exec 9>../.position-rollout.lock
       flock -n 9 || { echo '已有策略进程'; exit 2; }
       export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 CUDA_VISIBLE_DEVICES='' PYTHONNOUSERSITE=1 PYTHONDONTWRITEBYTECODE=1
       unset PYTHONPATH
-      exec taskset -c 1,3 /home/kepler/miniconda3/envs/supersonic/bin/python -B pd_station.py $2 complete --paced" ;;
+      exec taskset -c 0,1,3 /home/kepler/miniconda3/envs/supersonic/bin/python -B pd_station.py $clips complete --paced" ;;
   hybrid-check)
     case "${2:-}" in shift_press|wave_arc) ;; *) echo '指定 shift_press 或 wave_arc' >&2; exit 2 ;; esac
     mode -T check-simple

@@ -21,7 +21,7 @@ else:
 
 
 class Controller:
-  def __init__(self, folder, case):
+  def __init__(self, folder, case, *, shared=None):
     folder = Path(folder)
     manifest = json.loads((folder / "manifest.json").read_text())
     if manifest["enabled"] is not False or case not in manifest["cases"]:
@@ -41,6 +41,12 @@ class Controller:
     self.imu_ns = None
     self.yaw_offset = None
     self.failed = False
+    self.model_hash = manifest["sha256"]["motion.onnx"]
+    if shared is not None:
+      if shared.model_hash != self.model_hash:
+        raise ValueError("cannot share different sessions")
+      self.session = shared.session
+      return
     opts = ort.SessionOptions()
     opts.intra_op_num_threads = 1
     opts.inter_op_num_threads = 1
@@ -101,6 +107,7 @@ class Controller:
       )
       action = self.session.run(None, {"input": obs})[0][0]
       packet = self.codec.encode(action)
+      self.measurement = q, dq, rpy, w
       self.previous_q = q
       self.previous_ns = sample_ns
       self.imu_ns = imu_ns

@@ -20,13 +20,13 @@ from scipy.spatial.transform import Rotation
 
 if __package__:
   from k2.simple.bridge import Codec
-  from k2.simple.hybrid import LENGTHS, PD, POS, Hybrid
+  from k2.simple.hybrid import LENGTHS, PD, POS, RETURN, Hybrid
   from k2.simple.hybrid_check import decode_command
   from k2.simple.online import simulate_packets
   from k2.simple.pd_hold import capture_pose
 else:
   from bridge import Codec
-  from hybrid import LENGTHS, PD, POS, Hybrid
+  from hybrid import LENGTHS, PD, POS, RETURN, Hybrid
   from hybrid_check import decode_command
   from online import simulate_packets
   from pd_hold import capture_pose
@@ -59,13 +59,13 @@ class Plant:
       for key in ("kp", "kd", "effort", "stall", "velocity")
     ]
 
+    self.speed_limit = 1 + self.cap / self.stall
+
   def advance(self, target):
     d = self.d
     for _ in range(20):
       raw = self.kp * (target - self.q) - self.kd * self.v
-      speed = np.clip(
-        self.v / self.speed, -1 - self.cap / self.stall, 1 + self.cap / self.stall
-      )
+      speed = np.clip(self.v / self.speed, -self.speed_limit, self.speed_limit)
       d.ctrl[:] = np.clip(
         raw,
         np.maximum(-self.cap, self.stall * (-1 - speed)),
@@ -121,12 +121,45 @@ def entry(root, codec):
   return q, v, effort, preload, rp, state, inertial
 
 
+def schedule(case):
+  """Map cumulative packet indices to a sequence of standing-to-standing clips."""
+  names = case.split(",")
+  if not 1 <= len(names) <= 8 or not all(k in LENGTHS for k in names):
+    raise ValueError("expected one to eight known references")
+  start = 0
+  cuts = {}
+  for name in names:
+    cuts[start] = name
+    start += LENGTHS[name] + RETURN
+  return cuts, start
+
+
+def return_stats(positions, home, v):
+  a = np.asarray(positions)
+  if a.shape != (25, 30):
+    raise ValueError("incomplete return window")
+  err = float(abs(a - home).max())
+  span = float(np.ptp(a, axis=0).max())
+  speed = float(np.max(abs(v)))
+  return dict(
+    error_rad=err,
+    range_rad=span,
+    speed_rad_s=speed,
+    settled=bool(err < 0.008 and span < 0.003 and speed < 0.01),
+  )
+
+
 def worker(chan, root, case, event, at):
   """Only replies to the parent's private pipe. No plant or driver handle."""
   with np.load(root / "support.npz", allow_pickle=False) as f:
     gains = dict(f)
-  ctrl = Hybrid(root / "raw", case, gains)
-  ctrl.stationary_blend = True
+  cuts, count = schedule(case)
+  controllers = {}
+  for begin, name in cuts.items():
+    ctrl = Hybrid(root / "raw", name, gains, shared=controllers.get(0))
+    ctrl.stationary_blend = True
+    controllers[begin] = ctrl
+  ctrl = controllers[0]
   nominal = ctrl.offset.copy()
   ctrl.offset = entry(root, ctrl.codec)[3]
   if os.sched_getaffinity(0) == {1, 3}:
@@ -134,12 +167,16 @@ def worker(chan, root, case, event, at):
   gc.collect()
   gc.disable()
   chan.send_bytes(b"ready")
+  expected = 0
   try:
     while True:
       request = chan.recv_bytes()
       if request == b"quit":
         return
       t = struct.unpack("<Q", request[:8])[0]
+      if t != expected or t >= count or len(request) != 852:
+        raise ValueError("invalid request or sequence")
+      expected += 1
       if t == at:
         if event == "exit":
           return
@@ -147,6 +184,10 @@ def worker(chan, root, case, event, at):
           time.sleep(0.15)
       ns = t * 20_000_000
       prev = np.frombuffer(request[612:], dtype="<f8")
+      if t and t in controllers:
+        ctrl = controllers[t]
+        ctrl.handover = ctrl.codec.rest + ctrl.codec.scale * prev
+        prev = np.zeros(30)
       _, packet = ctrl.step(
         request[8:576],
         request[576:612],
@@ -233,9 +274,13 @@ def run(root, case, event, at, *, paced=False):
   durations = []
   late = 0
   recent = deque(maxlen=25)
-  count = LENGTHS[case] + 200
+  cuts, count = schedule(case)
+  sections = []
+  actor_ms = []
+  intervals = []
+  name = cuts[0]
   try:
-    if not parent.poll(12) or parent.recv_bytes() != b"ready":
+    if not parent.poll(25) or parent.recv_bytes() != b"ready":
       raise RuntimeError("worker did not initialize")
     if os.sched_getaffinity(0) == {1, 3}:
       os.sched_setaffinity(0, {3})
@@ -248,12 +293,21 @@ def run(root, case, event, at, *, paced=False):
       if paced:
         time.sleep(max(0.0, due - time.monotonic()))
       begin = time.monotonic()
+      if paced:
+        intervals.append((begin - due) * 1000.0)
       if t:
         state, imu = measured_state(plant, codec, bias)
       if hold is None:
         try:
+          if t and t in cuts:
+            end_pose = return_stats(recent, home, plant.d.qvel[6:])
+            sections.append(dict(case=name, end_frame=t, **end_pose))
+            if not end_pose["settled"]:
+              raise ValueError("unsettled previous motion")
+            name = cuts[t]
           if event == "stop" and t == at:
             raise InterruptedError("operator_stop")
+          request_start = time.monotonic()
           packet = proposal(
             parent,
             t,
@@ -262,7 +316,13 @@ def run(root, case, event, at, *, paced=False):
             prev,
             0.014 if paced or event == "stall" and t == at else 0.5,
           )
+          actor_ms.append((time.monotonic() - request_start) * 1000.0)
           target = inspect(packet, codec, last)
+          if t and t in cuts:
+            jump = float(abs(target - last).max())
+            sections[-1]["transition_rad"] = jump
+            if jump > 1.0e-6:
+              raise ValueError("discontinuous handoff")
           if t == 0 and np.max(abs(target - q0 - offset)) > 1e-6:
             raise ValueError("entry mismatch")
         except (EOFError, OSError, ValueError) as ex:
@@ -297,6 +357,10 @@ def run(root, case, event, at, *, paced=False):
     if proc.is_alive():
       proc.terminate()
       proc.join()
+  if cut is None:
+    sections.append(
+      dict(case=name, end_frame=count, **return_stats(recent, home, plant.d.qvel[6:]))
+    )
   history = np.stack(samples)
   goals = np.stack(targets)
   delta = plant.kp[PD] * (goals[0, PD] - q0[PD]) - plant.kd[PD] * v0[PD] - effort[PD]
@@ -306,6 +370,9 @@ def run(root, case, event, at, *, paced=False):
     at=at,
     motor_output=False,
     frames=len(samples),
+    completed=sections,
+    response_ms_p50_p95_max=np.percentile(actor_ms, [50, 95, 100]).tolist(),
+    wake_max_ms=max(intervals) if paced else None,
     worker_exit=proc.exitcode,
     hold_from=cut,
     hold_reason=reason,
@@ -332,7 +399,9 @@ def run(root, case, event, at, *, paced=False):
 
 if __name__ == "__main__":
   p = argparse.ArgumentParser()
-  p.add_argument("case", choices=LENGTHS)
+  p.add_argument(
+    "case", help="one name or a comma-separated series of up to eight motions"
+  )
   p.add_argument(
     "event", choices=["complete", "stop", "exit", "stall", "repeat", "mode"]
   )
@@ -340,7 +409,7 @@ if __name__ == "__main__":
   p.add_argument("--paced", action="store_true")
   p.add_argument("--out", type=Path)
   args = p.parse_args()
-  if not 1 <= args.at < LENGTHS[args.case] + 200:
+  if not 1 <= args.at < schedule(args.case)[1]:
     raise ValueError("injection frame")
   result, history, goals = run(
     Path(__file__).resolve().parent, args.case, args.event, args.at, paced=args.paced

@@ -11,7 +11,8 @@ import numpy as np
 from k2.replay import digest
 from k2.simple.ground_readback import summarize
 from k2.simple.hybrid import ACTOR, LENGTHS
-from k2.simple.physics import scene_xml
+from k2.simple.pd_hold import equilibrium_target
+from k2.simple.physics import scene, scene_xml
 
 PROGRAMS = ("online", "hybrid", "bridge", "hybrid_check", "pd_station", "pd_hold")
 SOURCE = Path(__file__).resolve().parent
@@ -41,6 +42,8 @@ def build(root, entry, out):
       raise ValueError("corrupt actor release")
     shutil.copyfile(base / key, raw / key)
   meta["cases"] = {}
+  m = scene(Path(os.environ["K2_XML"]), cfg["drives"])
+  kp = np.array([cfg["drives"][n]["kp"] for n in meta["names"]])
   for case, frames in LENGTHS.items():
     src = base
     if case in ("bend", "alternate"):
@@ -66,8 +69,26 @@ def build(root, entry, out):
         or not np.allclose(z["q"][[0, -1]], cfg["contract"]["stand"], atol=1e-6)
       ):
         raise ValueError("motion boundary")
+      # Compute this once per reference. The live-time loop never solves IK
+      # or obtains forces from simulator contacts to compute these offsets.
+      poses = np.c_[
+        np.zeros((frames + 1, 2)),
+        np.full(frames + 1, cfg["contract"]["height"]),
+        z["wxyz"],
+        z["q"],
+      ]
+      balance, internal = map(
+        np.stack,
+        zip(
+          *(equilibrium_target(m, kp, x, with_projection=True) for x in poses),
+          strict=True,
+        ),
+      )
       np.savez_compressed(
-        raw / motion.name, **{k: z[k] for k in ("names", "q", "dq", "wxyz")}
+        raw / motion.name,
+        balance=balance,
+        internal=internal,
+        **{k: z[k] for k in ("names", "q", "dq", "wxyz")},
       )
     meta["cases"][case] = {"reference_frames": frames + 1}
   meta["sha256"] = {f.name: digest(f) for f in sorted(raw.iterdir())}

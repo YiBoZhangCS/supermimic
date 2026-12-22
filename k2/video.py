@@ -49,6 +49,7 @@ def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
     trace = x["trace"]
     reference = np.c_[x["root"], x["wxyz"], x["q"]]
   stats = meta["cases"][name]
+  sections = stats.get("sections")
   assert len(trace) == stats["frames"] and len(reference) == stats["reference_frames"]
   bodies = [m.body(side + "_wrist_yaw").id for side in ("left", "right")]
   font = "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"
@@ -98,11 +99,15 @@ def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
     with mj.Renderer(m, width=480, height=448) as render:
       for i in range(0, len(trace), stride):
         actual = trace[i]
+        title = TITLES[name]
+        if sections:
+          part = next(s for s in sections if s["start"] <= i <= s["end"])
+          title = part["title"]
         frame = Image.new("RGB", (960, 560), "#0c1723")
         draw = ImageDraw.Draw(frame)
         draw.text(
           (17, 7),
-          f"K2   /   {TITLES[name]}    ·    参考动作",
+          f"K2   /   {title}    ·    参考动作",
           font=large,
           fill="#dae5ef",
         )
@@ -145,7 +150,9 @@ def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
           if stats["reason"] == "motion_end"
           else f"提前终止   {stats['reason']}"
         )
-        if hybrid and stats["reason"] == "motion_end":
+        if sections:
+          label = "双脚支撑回位" if i >= part["return_at"] else "轨迹跟踪"
+        elif hybrid and stats["reason"] == "motion_end":
           label = (
             "接管"
             if i < 25

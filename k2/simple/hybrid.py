@@ -37,7 +37,7 @@ def smooth(u):
 class Hybrid(Controller):
   """Reference motion plus measured-state feedback. No device API or writer."""
 
-  def __init__(self, folder, case, gains, *, unloaded=False):
+  def __init__(self, folder, case, gains, *, unloaded=False, shared=None):
     folder = Path(folder)
     meta = json.loads((folder / "manifest.json").read_text())
     if (
@@ -46,7 +46,7 @@ class Hybrid(Controller):
       or digest(folder / "motion.onnx") != ACTOR
     ):
       raise ValueError("unreviewed motion or actor")
-    super().__init__(folder, case)
+    super().__init__(folder, case, shared=shared)
     self.home = self.reference["q"][0].copy().astype(float)
     self.end = len(self.reference["q"]) - 1
     if self.end != LENGTHS[case] or not np.allclose(self.reference["q"][-1], self.home):
@@ -72,7 +72,30 @@ class Hybrid(Controller):
         raise ValueError("invalid level-ground gains")
       if case == "wave_arc":
         self.alpha = 0.86
+    self.balance = None
+    self.internal = None
+    with np.load(folder / (case + ".npz"), allow_pickle=False) as f:
+      if "balance" in f:
+        b = f["balance"]
+        if (
+          self.sole_rp is None
+          or b.shape != (self.end + 1, 30)
+          or not np.isfinite(b).all()
+          or not np.allclose(b[[0, -1]], self.home + self.offset, atol=1e-6)
+        ):
+          raise ValueError("reference balance table")
+        self.balance = np.vstack([b, np.tile(b[-1], (RETURN, 1))])
+        if "internal" in f:
+          table = f["internal"]
+          if (
+            table.shape != (self.end + 1, 12, 12)
+            or not np.isfinite(table).all()
+            or not np.allclose(table @ table, table, atol=1.0e-7)
+          ):
+            raise ValueError("invalid support projection")
+          self.internal = table
     self.stationary_blend = False
+    self.handover = None
     self.last = None
     self.raw = None
     self.limited = 0
@@ -85,7 +108,8 @@ class Hybrid(Controller):
       raw, _ = super().step(state, imu, **kw)
       self.raw = raw.copy()
       i = self.t - 1
-      q, dq, rpy, w = self.codec.decode(state, imu)
+      q, dq, rpy, w = self.measurement
+      dq = dq.copy()
       # Only the extra balance term excludes the differentiated head rate.
       # The actor still sees the original timed head finite differences.
       dq[14:16] = 0
@@ -97,11 +121,24 @@ class Hybrid(Controller):
           # Virtual PD targets encode support torque. This simulated starting
           # point is NOT a position-mode command or a measured drive handoff.
           self.start[PD] += self.offset[PD]
+        if self.handover is not None:
+          # A continuing PD session already has a loaded setpoint. Preserve it
+          # exactly on the first frame of the next clip.
+          if self.handover.shape != (30,) or not np.isfinite(self.handover).all():
+            raise ValueError("invalid handover")
+          self.start = self.handover.copy()
         self.last = self.start.copy()
       ref = self.reference["q"][i]
       rate = self.reference["dq"][i]
       target = self.codec.rest + self.codec.scale * raw
       target[POS] += 0.55 * (ref - q)[POS]
+      if self.balance is not None:
+        # Blend in virtual-target coordinates, not in measured position or
+        # torque. Keep shoulder and elbow-pitch outputs at full actor weight.
+        eq = self.balance[i]
+        target[POS] = eq[POS] + 0.25 * (target[POS] - eq[POS])
+        blend = 0.70 if self.internal is not None else 0.40
+        target[:14] = eq[:14] + blend * (target[:14] - eq[:14])
       target -= self.alpha * (
         self.kq @ np.r_[rpy[:2], q - ref] + self.kv @ np.r_[w[:2], dq - rate]
       )
@@ -138,6 +175,12 @@ class Hybrid(Controller):
           target += mix * (support - target)
         else:
           target += smooth((i - self.end) / 40) * (equilibrium - target)
+      if self.internal is not None:
+        # Reject opposing foot loads around the precomputed gravity target.
+        # The simulation base and contact dynamics are still unconstrained.
+        internal = self.internal[min(i, self.end)]
+        deviation = target[:12] - eq[:12] + 1.5 * (q[:12] - ref[:12])
+        target[:12] -= smooth(i / 25) * (internal @ deviation)
       self.limited += int(np.count_nonzero(np.abs(target - self.last) > 0.035))
       target = self.last + np.clip(target - self.last, -0.035, 0.035)
       result = np.clip(
