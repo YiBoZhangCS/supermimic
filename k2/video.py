@@ -42,7 +42,7 @@ def grid(scn, center):
       scn.ngeom += 1
 
 
-def movie(m, folder, name, meta, out, *, coordination=False):
+def movie(m, folder, name, meta, out, *, coordination=False, stride=1):
   step = meta["step"]
   with np.load(folder / (name + ".npz"), allow_pickle=False) as x:
     trace = x["trace"]
@@ -74,7 +74,7 @@ def movie(m, folder, name, meta, out, *, coordination=False):
       "-s",
       "960x560",
       "-r",
-      "50",
+      str(50 // stride),
       "-i",
       "-",
       "-c:v",
@@ -95,7 +95,8 @@ def movie(m, folder, name, meta, out, *, coordination=False):
   )
   try:
     with mj.Renderer(m, width=480, height=448) as render:
-      for i, actual in enumerate(trace):
+      for i in range(0, len(trace), stride):
+        actual = trace[i]
         frame = Image.new("RGB", (960, 560), "#0c1723")
         draw = ImageDraw.Draw(frame)
         draw.text(
@@ -172,7 +173,10 @@ def movie(m, folder, name, meta, out, *, coordination=False):
       ]
     )
   )["streams"][0]
-  if int(stream["nb_read_frames"]) != len(trace) or stream["r_frame_rate"] != "50/1":
+  if (
+    int(stream["nb_read_frames"]) != len(trace[::stride])
+    or stream["r_frame_rate"] != f"{50 // stride}/1"
+  ):
     raise ValueError(stream)
   temp.rename(dest)
   print(name, stream, stats["reason"], flush=True)

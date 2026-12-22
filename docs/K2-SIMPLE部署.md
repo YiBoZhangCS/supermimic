@@ -1,46 +1,52 @@
-# K2 现场命令 · 30,000 步
+# K2 启动与六动作复现
 
-在开发机执行。**W 能中断连续推理，不能保证电机停下。** 实机需吊挂、清场、空手、独立急停有人值守，关闭其他控制端。遇到危险按现场规程使用独立急停，不要靠 W、断网、切模式或回零救险。
+在开发机运行。服务全关时先看文末冷启动。
 
 ```bash
 cd /home/zyb/research/projects/supermimic
 ./k2.sh status
 ```
 
-## 当前在 STAND，左臂停在半程
+## 1. 左臂连续回收 · 会驱动真机
 
-仅限上次左臂正常暂停、没有进行中的任务，且其余关节都在起始位置。异常或上一条命令结果未知时不要重发。
-
-| 命令 | 目的 |
-|---|---|
-| `./k2.sh home-check` | 只读核对左臂回程和驱动状态，等到 `CHECK ONLY`、`ROS closed` |
-| `./k2.sh home` | **会动左臂。** 确认回程净空，等提示轻按 W，恢复到左肩约 2.98°、左肘约 5.73°。最后自动复查 30 轴 |
-| `./k2.sh status` | 确认 STAND 和「初始站姿检查通过」。未通过时看具体关节，勿强行切换 |
-
-`home` 只收回本次左肩、左肘。它复用厂商分段任务，第二次 W 只能取消后续段，当前段可能继续。原来的 `lift`、`lower` 也受此限制。
-
-## STAND 和 SIMPLE
-
-| 模式 | 作用 |
-|---|---|
-| STAND | 控制服务启动使能、回零后进入的站立模式。厂商维持腿部站姿，手臂可独立运动。左臂策略和回收都在这里运行 |
-| SIMPLE | 厂商全身共享内存控制模式。本项目读取真实全身反馈的 50 Hz 策略用它。进入该模式只建立保持目标，不自动启动策略 |
-
-`stand` 用于从 SIMPLE 返回 STAND，会触发回零。已经处于 STAND 时再次调用只报告状态。要恢复暂停的左臂用 `home`。
-
-## 连续 W 测试 · 无电机输出
-
-选 [原地浅屈膝、双臂前摆](../../../runtime/simple-1222/compact-30000/video/bend.mp4) 或 [原地屈膝、左右交替摆臂](../../../runtime/simple-1222/compact-30000/video/alternate.mp4)。下表的 `bend` 可换成 `alternate`。提示出现后**轻按 W 开始，再按 W 结束**。不用回车，不逐段等待，不自动重启。
+仅在 STAND、上次任务已结束且没有其他控制端时操作。确认吊挂、清场、空手、整条路径无障碍、独立急停有人值守。右踝反复跳变或机器人异常时停止试验。**单次任务提交后 W、断网、退出终端都无法取消。** 遇险用独立急停，结果未知禁止重发。
 
 | 命令 | 目的 |
 |---|---|
-| `./k2.sh rehearse bend` | 开发机 MuJoCo 闭环，完全不连机器人 |
-| `./k2.sh replay bend` | x86 用录制的仿真反馈连续推理，无需切换模式 |
-| `./k2.sh simple` | **会切换控制模式**。确认初始站姿及唯一控制端后输入 `K2 SIMPLE`，厂商重新设置全身保持目标 |
-| `./k2.sh policy bend` | 在 SIMPLE 用真实反馈做影子推理。看到 `operator_stop` 只表示推理中断，`enabled=false` 表示策略没有写电机 |
-| `./k2.sh stand` | 推理已退出、姿态符合要求且现场允许回零后输入 `K2 STAND`。**会自动回零，仍使能** |
+| `./k2.sh home-check` | 只读检查当前位置和回程。必须看到 CHECK ONLY 和 ROS closed |
+| `./k2.sh home` | 输入 `K2 HOME` 并回车，左臂一次连续回到肩约 2.98°、肘约 5.73°。完成后复查站姿 |
+| `./k2.sh lift-check` | 可选，检查从初始站姿前抬的路径 |
+| `./k2.sh lift` | 输入 `K2 LIFT`，执行已核对的模型规划端点，手端约前移 22 cm、上移 6.7 cm。用 home 回收 |
 
-本机 SIMPLE 会继续读取最后的目标。控制端没有经过验证的撤权和制动确认，当前未开放全身带动力 Policy。
+不再逐段下发。只在起点、终点检查反馈。手臂任务调用厂商位置规划器，未接管腿部。已在本机真实反馈下预检回收，单次连续大幅动作尚未带动力验收。
+
+## 2. 一条命令跑 Policy · 无电机输出
+
+`run` 立即加载 30,000 步 ONNX，在本机 MuJoCo 里用实时仿真反馈跑完整动作并核对轨迹，不需要按 W、SSH 或切换模式。录像左侧为参考，右侧为模型闭环结果。
+
+| 难度 | 动作和录像 | 直接复现 | 控制机离线推理 |
+|---|---|---|---|
+| 简单 | [浅屈膝双臂前摆](../../../runtime/simple-1222/compact-30000/video/bend.mp4) | `./k2.sh run bend` | `./k2.sh replay bend` |
+| 简单 | [屈膝交替摆臂](../../../runtime/simple-1222/compact-30000/video/alternate.mp4) | `./k2.sh run alternate` | `./k2.sh replay alternate` |
+| 中等 | [转腰交替前伸](../../../runtime/simple-1222/medium-30000/selected/reach_turn.mp4) | `./k2.sh run reach_turn` | `./k2.sh replay reach_turn` |
+| 中等 | [屈膝展臂、前推、再展臂](../../../runtime/simple-1222/medium-30000/selected/open_close.mp4) | `./k2.sh run open_close` | `./k2.sh replay open_close` |
+| 困难 | [原地萨尔萨](../../../runtime/simple-1222/graded-30000/video/dance.mp4) | `./k2.sh run dance` | `./k2.sh replay dance` |
+| 困难 | [起步慢跑](../../../runtime/simple-1222/graded-30000/video/jog.mp4) | `./k2.sh run jog` | `./k2.sh replay jog` |
+
+`replay` 用机载 CPU 和录制的仿真反馈。看到提示后按 W 连续开始，再按 W 结束。无需切 SIMPLE。若要在本机按 W 演练，把 `run` 换成 `rehearse`。小场地先看前四条。慢跑约 5.6 m，末帧仍在前进。
+
+## 3. SIMPLE 真实反馈推理 · 不写电机
+
+STAND 是启动回零后的站立模式，手臂仍可运动。SIMPLE 是全身共享内存控制模式。只有这组真实反馈测试需要切换。切模式本身涉及电机，保护条件同第 1 节。
+
+| 命令 | 目的 |
+|---|---|
+| `./k2.sh status` | 确认 STAND、40 OP + 和「初始站姿检查通过」 |
+| `./k2.sh simple` | 输入 `K2 SIMPLE`，厂商重新下发保持目标 |
+| `./k2.sh policy reach_turn` | 按 W 启动真实反馈影子推理，可把动作名换成表中任一项。再次按 W 结束 |
+| `./k2.sh stand` | 确认推理结束、允许回零后输入 `K2 STAND`，切回站立并回零，仍使能 |
+
+`enabled=false` 表示策略输出被丢弃。六动作未开放全身带动力写入。SIMPLE 可重复执行旧目标，W 只能停推理，无法保证电机停止。
 
 ## 冷启动 · 仅当服务全关时
 

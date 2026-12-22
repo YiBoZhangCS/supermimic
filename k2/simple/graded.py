@@ -33,7 +33,7 @@ def motions(spec, heldout):
       yield name, x
 
 
-def make(source, heldout, out):
+def make(source, heldout, out, *, medium=False):
   meta = json.loads((source / "manifest.json").read_text())
   if (
     meta["step"] != 30000
@@ -52,7 +52,7 @@ def make(source, heldout, out):
   if heldout is None:
     from k2.simple.compact import standing_motions
 
-    refs = dict(standing_motions(cfg["contract"], asset))
+    refs = dict(standing_motions(cfg["contract"], asset, medium=medium))
   else:
     refs = dict(motions(cfg["contract"], heldout))
   meta.update(cases={}, sha256={}, heldout_sha=digest(heldout) if heldout else None)

@@ -18,6 +18,16 @@ if __name__ == "__main__":
   cases = {"lift": "左臂前抬", "dance": "原地萨尔萨", "jog": "起步慢跑"}
   if "bend" in metadata["cases"]:
     cases = {"bend": "原地屈膝 · 双臂前摆", "alternate": "原地屈膝 · 交替摆臂"}
+  if "reach_turn" in metadata["cases"]:
+    cases = {"reach_turn": "转腰交替前伸", "open_close": "屈膝展臂前推"}
   TITLES.update(cases)
   for name in cases:
-    movie(m, source, name, metadata, out, coordination="bend" in cases)
+    movie(
+      m,
+      source,
+      name,
+      metadata,
+      out,
+      coordination=bool({"bend", "reach_turn"} & cases.keys()),
+      stride=2 if "reach_turn" in cases else 1,
+    )
