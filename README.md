@@ -1,6 +1,8 @@
 # SuperMimic
 
-[K2 全身跟踪架构](docs/K2架构.md) · [训练、仿真、部署手册](docs/K2运行手册.md)
+**[12 月 22 日 SIMPLE 全量训练与控制机部署](docs/K2-SIMPLE部署.md)** · [看板](http://127.0.0.1:17872/)
+
+[K2 全身跟踪架构](docs/K2架构.md) · [前一轮受限目标实验手册](docs/K2运行手册.md)
 
 [Project page](https://supermimic.github.io) | [Paper](https://arxiv.org/abs/2610.28480)
 
