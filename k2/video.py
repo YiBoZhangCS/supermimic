@@ -181,6 +181,10 @@ def main():
   cfg = json.loads((args.package / "config.json").read_text())
   meta = json.loads((args.package / "manifest.json").read_text())
   m = scene(Path(os.environ["K2_XML"]), cfg["drives"])
+  if cfg.get("profile") == "simple-bones-v1":
+    TITLES.update(arm_probe="左臂微抬", reach="双臂抬起与回收", turn="双臂配合转腰")
+    m.vis.quality.shadowsize = 1024
+    m.vis.quality.offsamples = 2
   args.out.mkdir(parents=True, exist_ok=False)
   for name in meta["cases"]:
     movie(m, args.package, name, meta, args.out)

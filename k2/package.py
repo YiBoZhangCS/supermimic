@@ -19,9 +19,10 @@ from k2.replay import digest, verify
 def package(run, step, out, preview):
   root = Path(os.environ["SS"])
   tag = f"{step:06}"
-  ev = run / "evals" / ("screen" if preview else "test") / tag
-  receipt = json.loads((ev / "summary.json").read_text())
   cfg = json.loads((run / "config.json").read_text())
+  hybrid = cfg["profile"] == "simple-bones-v1"
+  ev = run / "evals" / ("screen" if preview or hybrid else "test") / tag
+  receipt = json.loads((ev / "summary.json").read_text())
   if (
     step <= 0
     or receipt["actor"] != digest(run / f"actor-{tag}.pt")
@@ -37,9 +38,21 @@ def package(run, step, out, preview):
   ):
     shutil.copyfile(p, out / p.name)
   net = session_for(out / "motion.onnx")
-  m = scene(Path(os.environ["K2_XML"]), cfg["drives"])
+  run_physics = rollout
+  make_model = scene
+  motions = {}
+  if hybrid:
+    from k2.simple import physics
+    from k2.simple.plant import demos
+
+    make_model = physics.scene
+    run_physics = physics.rollout
+    motions = dict(demos(cfg["contract"]))
+  m = make_model(Path(os.environ["K2_XML"]), cfg["drives"])
   cases = {"hold": None, "arm_probe": None, "standwalk": None}
-  if not preview:
+  if hybrid:
+    cases = dict.fromkeys(motions)
+  elif not preview:
     cases.update({k: CASES[k] for k in ("reach", "walk", "down_fail")})
   manifest = dict(
     step=step,
@@ -60,8 +73,12 @@ def package(run, step, out, preview):
       if key
       else root / "raw/standwalk.npz"
     )
-    with np.load(path, allow_pickle=False) as ref:
-      motion = team_reference(dict(ref), name)
+    if hybrid:
+      motion = motions[name]
+      path = Path(__file__).parent / "simple" / "plant.py"
+    else:
+      with np.load(path, allow_pickle=False) as ref:
+        motion = team_reference(dict(ref), name)
     validate_motion(motion)
     records = []
 
@@ -69,7 +86,11 @@ def package(run, step, out, preview):
       if sub == 0:
         records.append((d.qpos.copy(), d.qvel.copy(), action.copy(), target.copy()))
 
-    trace, stats = rollout(m, net, cfg["drives"], motion, None, observer=observe)
+    trace, stats = run_physics(m, net, cfg["drives"], motion, None, observer=observe)
+    if hybrid:
+      np.testing.assert_allclose(
+        trace, np.load(ev / f"{name}-0.npy"), atol=1.0e-6, rtol=1.0e-6
+      )
     if key:
       np.testing.assert_allclose(
         trace, np.load(ev / (key + ".npy")), atol=1e-6, rtol=1e-6
@@ -94,6 +115,9 @@ def package(run, step, out, preview):
       names=np.asarray(BODY30),
     )
     print(name, stats, flush=True)
+  if hybrid:
+    for file in ("bridge.py", "abi.cpp"):
+      shutil.copyfile(Path(__file__).parent / "simple" / file, out / file)
   manifest["sha256"] = {p.name: digest(p) for p in sorted(out.iterdir()) if p.is_file()}
   (out / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False))
   result = verify(out)
