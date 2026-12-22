@@ -62,7 +62,7 @@ def policy(monkeypatch):
 
 def start(data):
   p, packet, samples, _ = data
-  ack = sm.Acceptance(-1, packet, 10_000_000)
+  ack = sm.Acceptance(-1, packet, 499_000_000)
   proposal = p.acquire(samples[:25], ack)
   assert proposal.index == 0 and proposal.packet == packet
   return proposal
@@ -104,7 +104,7 @@ def test_entry_failures(policy, fault):
       struct.pack_into("<f", data, 4 if fault == "moving" else 12, 1.0)
     samples[7] = sm.Feedback(bytes(data), imu, fb.sample_ns, fb.imu_ns)
   with pytest.raises(ValueError):
-    p.acquire(samples[:25], sm.Acceptance(-1, packet, 10_000_000))
+    p.acquire(samples[:25], sm.Acceptance(-1, packet, 499_000_000))
   assert p.phase == "fault" and p.pending is None and p.index == 0
 
 
@@ -124,3 +124,10 @@ def test_previous_ack_required(policy, fault):
   with pytest.raises(ValueError):
     p.advance(samples[24 if fault == "old_state" else 25], ack)
   assert p.phase == "fault" and p.pending is None and p.index == 1
+
+
+def test_outdated_entry_is_rejected(policy):
+  p, packet, samples, _ = policy
+  with pytest.raises(ValueError, match="fresh confirmed"):
+    p.acquire(samples[:25], sm.Acceptance(-1, packet, samples[0].sample_ns))
+  assert p.phase == "fault" and p.pending is None

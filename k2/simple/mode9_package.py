@@ -15,6 +15,7 @@ FILES = (
   "mode",
   "mode9_prepare",
   "mode9_session",
+  "mode9_worker",
   "online",
   "pd_contract",
   "rollout_monitor",
@@ -41,6 +42,11 @@ def build(base, dest):
   sources = [src / (name + ".py") for name in FILES] + [
     src.parent / "replay.py",
     src / "rollout_monitor.sh",
+    src / "abi.cpp",
+    src / "mode9_client.hpp",
+    src / "mode9_host.hpp",
+    src / "mode9_contract_test.cpp",
+    src / "mode9_build.sh",
   ]
   for source in sources:
     target = dest / source.name

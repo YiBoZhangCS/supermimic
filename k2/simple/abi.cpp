@@ -30,14 +30,16 @@ const MotorStateData &state(const AllMotorsStateData &m,int wire) {
   if (wire<26) return m.allArmMotorsStateData.armMotorState[wire-12];
   return m.allWaistMotorsStateData.waistMotorState[wire-26];
 }
-}
-extern "C" int encode(const double* target,const double* kp,const double* kd,
-                      unsigned char* packet) {
+
+template<int arm_pd_count>
+int pack_command(const double* target,const double* kp,const double* kd,
+                 unsigned char* packet) {
+  static_assert(arm_pd_count == 4 || arm_pd_count == 5);
   AllMotorsCmdData m{};
   for (int w=0;w<28;++w) {
     int j=index(w);
     auto &c=command(m,w);
-    bool pd=w<12 || w>=26 || ((w-12)%7)<4;
+    const bool pd=w<12 || w>=26 || ((w-12)%7)<arm_pd_count;
     if (!std::isfinite(target[j]) || !std::isfinite(kp[j]) || !std::isfinite(kd[j]))
       return 1;
     if (pd ? (kp[j]<=0 || kd[j]<=0) : (kp[j]!=0 || kd[j]!=0)) return 2;
@@ -56,6 +58,20 @@ extern "C" int encode(const double* target,const double* kp,const double* kd,
   h.pitchPos=target[15];
   std::memcpy(packet,&m,sizeof m);
   return 0;
+}
+
+}
+
+extern "C" int encode(const double* target,const double* kp,const double* kd,
+                      unsigned char* packet) {
+  return pack_command<4>(target,kp,kd,packet);
+}
+
+// Optional ABI for the two elbow yaw axes. A distinct entry point prevents
+// changing the semantics of existing Body30 policy packages.
+extern "C" int encode24(const double* target,const double* kp,const double* kd,
+                        unsigned char* packet) {
+  return pack_command<5>(target,kp,kd,packet);
 }
 
 extern "C" int decode(const unsigned char *feedback,const unsigned char *imu,

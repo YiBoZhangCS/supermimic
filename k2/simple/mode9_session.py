@@ -151,8 +151,9 @@ class Mode9Session:
       require(len(frames) == 25, "need current 25-frame stationary window")
       require(
         type(accepted.accepted_ns) is int
-        and 0 < accepted.accepted_ns <= frames[0].sample_ns,
-        "hold not confirmed before observation window",
+        and accepted.accepted_ns > 0
+        and 0 <= frames[-1].sample_ns - accepted.accepted_ns < 30_000_000,
+        "no fresh confirmed control target at handover",
       )
       # Check the interval and stream content of every historical pair.
       # Only the latest pair must still be fresh for the first evaluation.

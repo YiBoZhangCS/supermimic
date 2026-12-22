@@ -90,9 +90,9 @@ case "$1" in
       mode -T check-simple
       echo '加载实机策略组件，读取现场关节、IMU 和驱动状态。不会切换模式或发动作。'
       "${ssh_cmd[@]}" -T kepler "set -eo pipefail
-        cd /home/kepler/zyb/simple-1222/mode9-123d25cdfd28
-        test \$(pwd -P) = /home/kepler/zyb/simple-1222/mode9-123d25cdfd28
-        echo '123d25cdfd28954d455e8eb6966471c821e798150edb993695cb7098ce8fe13b  checksums' | sha256sum --quiet -c -
+        cd /home/kepler/zyb/simple-1222/mode9-0d3ba3e21d3f
+        test \$(pwd -P) = /home/kepler/zyb/simple-1222/mode9-0d3ba3e21d3f
+        echo '0d3ba3e21d3ff65e3f152dc2ceb6fd03832fa1e4f690ffa64c3985d2d3cc4d8a  checksums' | sha256sum --quiet -c -
         sha256sum --quiet -c checksums
         umask 077
         exec 9>../.position-rollout.lock
