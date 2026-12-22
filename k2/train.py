@@ -20,8 +20,8 @@ from supersonic.rapid import verify_pack
 from supersonic.smoke import build, update
 from supersonic.train import optimizers, paper_adam, resume, save
 
-from k2.contract import Envelope, lag_batch
-from k2.pitch import HIGH, LOW, PITCH, sha, specification
+from k2.contract import Envelope, lag_batch, specification
+from k2.pitch import HIGH, LOW, PITCH, sha
 from supermimic.runners.supermimic_runner import Ratio, SuperMimicRunner
 
 PARENT = "322e89a79ec17fab69203a1e25d3d839d98d2c83f04aebdd9dfb049378c597aa"
@@ -187,20 +187,38 @@ def refresh_observation(r, out, step):
 def run(args):
   if torch.cuda.device_count() != 1:
     raise RuntimeError("select exactly one authorized GPU")
-  meta = verify_pack(args.motion)
+  steps, interval, decay, lr0, lr1 = STEPS, INTERVAL, DECAY, LR, MIN_LR
+  if args.simple:
+    from k2.simple import learner
+
+    steps, interval, decay, lr0, lr1 = (
+      learner.MAX_STEPS,
+      learner.SAVE,
+      learner.DECAY,
+      learner.LR,
+      learner.FLOOR,
+    )
+    if args.pitch or args.seed != 1222:
+      raise ValueError("incompatible SIMPLE configuration")
+    meta, drives, contract = learner.prepare(args)
+  else:
+    meta = verify_pack(args.motion)
   out = args.out
   out.mkdir(exist_ok=args.resume)
-  r = build(args, Runner)
+  r = (
+    learner.build_simple(args, drives, contract) if args.simple else build(args, Runner)
+  )
   paper_adam(r)
-  r.cfg.max_iterations, r.cfg.save_interval = STEPS, INTERVAL
+  r.cfg.max_iterations, r.cfg.save_interval = steps, interval
   e = r.env.unwrapped
   robot = e.scene["robot"]
   if tuple(robot.joint_names) != BODY30 or abs(e.step_dt - 0.02) > 1e-8:
     raise ValueError("joint order or control interval")
-  m = model(args.asset)
-  drives = profile(m)
-  contract = specification(m, BODY30, REST, drives)
-  r.configure(contract)
+  if not args.simple:
+    m = model(args.asset)
+    drives = profile(m)
+    contract = specification(m, BODY30, REST, drives)
+    r.configure(contract)
   limits = torch.tensor([v["effort"] for v in drives.values()], device=r.device)
   feet = [i for i, n in enumerate(robot.geom_names) if "_foot" in n]
   if len(feet) != 8:
@@ -225,12 +243,21 @@ def run(args):
       profile="k2-limited",
       envs=r.env.num_envs,
       ratio=0.4,
-      cosine_steps=DECAY,
-      lr=LR,
-      min_lr=MIN_LR,
-      save_interval=INTERVAL,
+      cosine_steps=decay,
+      lr=lr0,
+      min_lr=lr1,
+      save_interval=interval,
     )
   )
+  if args.simple:
+    identity.update(
+      profile="simple-stand-v1",
+      parent=None,
+      noise=0.035,
+      auxiliary="joint tracking and correction",
+      sim_dt=0.001,
+      decimation=20,
+    )
   if args.pitch:
     info, channel = pitch_data(args.pitch, meta)
     identity["pitch"] = info
@@ -254,12 +281,15 @@ def run(args):
     if json.loads((out / "config.json").read_text()) != identity:
       raise ValueError("config mismatch")
     start = resume(r, out / "resume.pt", identity, ratio)
+    if args.simple and args.from_step and start != args.from_step:
+      raise ValueError("wrong recovery step")
     refresh_observation(r, out, start)
     rows = (out / "metrics.jsonl").read_text().splitlines()
     if json.loads(rows[-1])["step"] != start:
       raise ValueError("archive uncheckpointed tail before resume")
   else:
-    initialize(r, args.parent, identity)
+    if not args.simple:
+      initialize(r, args.parent, identity)
     if args.pitch:
       adapt_pitch_norm(r, channel, r.pitch_scale)
     start = 0
@@ -286,13 +316,15 @@ def run(args):
     signal.signal(sig, lambda signum, frame: stopping.append(str(signum)))
   window, logs = [], {}
   then, last = time.monotonic(), start
-  for step in range(start, STEPS):
+  for step in range(start, steps):
     r.step()
-    lr = MIN_LR + (LR - MIN_LR) * (1 + math.cos(math.pi * min(step / DECAY, 1))) / 2
+    lr = lr1 + (lr0 - lr1) * (1 + math.cos(math.pi * min(step / decay, 1))) / 2
     if ratio(step) and r.replay_buffer.num_transitions >= 8:
       for opt in optimizers(r):
         opt.param_groups[0]["lr"].fill_(lr)
       logs = update(r)
+      if args.simple:
+        logs["simple_aux_loss"] = logs.pop("Policy/bc_loss")
       if args.pitch:
         logs["pitch_aux_loss"] = logs.pop("Policy/bc_loss")
     with torch.no_grad():
@@ -308,6 +340,7 @@ def run(args):
             (data.actuator_force.abs() >= 0.99 * limits).float().mean(),
             (slip * contact).sum() / contact.sum().clamp_min(1),
             r.bound_fraction,
+            *([r.qerr, r.correction] if args.simple else []),
           ]
         )
       )
@@ -331,7 +364,7 @@ def run(args):
       before.clear()
     if it >= args.until or time.time() >= args.deadline - 90 or (out / "STOP").exists():
       stopping.append("limit")
-    if it % 100 == 0 or it - start in (1, 10, 20, 50, 250) or it == STEPS or stopping:
+    if it % 100 == 0 or it - start in (1, 10, 20, 50, 250) or it == steps or stopping:
       v = torch.stack(window).mean(0).tolist()
       window.clear()
       now = time.monotonic()
@@ -350,15 +383,17 @@ def run(args):
         reserved_gib=torch.cuda.max_memory_reserved() / 2**30,
         **{k: float(value) for k, value in logs.items()},
       )
+      if args.simple:
+        row.update(joint_error_rad=v[6], correction_rad=v[7], time=time.time())
       text = json.dumps(row, allow_nan=False)
       with (out / "metrics.jsonl").open("a") as f:
         f.write(text + "\n")
       print(text, flush=True)
       last, then = it, now
-    if it % INTERVAL == 0 or it in (500, STEPS) or stopping:
+    if it % interval == 0 or it in (500, steps) or stopping:
       torch.save(snapshot(r), out / f"obs-{it:06}.pt")
       save(r, out, it, identity, ratio)
-      if it % 20000 == 0 or stopping or it == STEPS:
+      if args.simple or it % 20000 == 0 or stopping or it == steps:
         os.link(out / "resume.pt", out / f"resume-{it:06}.pt")
       if stopping:
         print("stopped", it, stopping, flush=True)
@@ -370,11 +405,14 @@ if __name__ == "__main__":
   parser = argparse.ArgumentParser()
   for key in ("motion", "asset", "parent", "out"):
     parser.add_argument(key, type=Path)
+  parser.add_argument("--simple", action="store_true")
+  parser.add_argument("--seed", type=int, default=1213)
   parser.add_argument("--pitch", type=Path)
   parser.add_argument("--transfer-step", type=int)
   parser.add_argument("--transfer-sha")
   parser.add_argument("--deadline", type=int, required=True)
   parser.add_argument("--until", type=int, default=STEPS)
+  parser.add_argument("--from-step", type=int)
   parser.add_argument("--resume", action="store_true")
   parser.set_defaults(robot="K2", calibration=None, formal=True, seed=1213)
   run(parser.parse_args())
