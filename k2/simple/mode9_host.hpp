@@ -1,6 +1,6 @@
 // Local session launcher for the K2 controller owner. No bus or motion API.
 #pragma once
-#include "mode9_client.hpp"
+#include "mode9_dispatch.hpp"
 #include <cerrno>
 #include <csignal>
 #include <fcntl.h>
@@ -13,6 +13,7 @@ namespace k2_policy {
 class Host {
   pid_t pid_=-1;
   std::optional<Client> client_;
+  Dispatch dispatch_;
  public:
   Host(const Host&)=delete;
   Host& operator=(const Host&)=delete;
@@ -46,7 +47,17 @@ class Host {
   }
   bool ready(){return client_->ready();}
   // Call from the 50 Hz application task only, never from the bus servo thread.
-  Result step(const Sample& sample,const Receipt& ack){return client_->step(sample,ack);}
+  Result step(const Sample& sample,const Receipt& ack){
+    Result result=client_->step(sample,ack);
+    if(result.status!=Status::Proposed) return result;
+    const auto staged=dispatch_.stage(result,ack,monotonic_ns());
+    if(!staged || monotonic_ns()>=result.proposal->expires_ns){
+      stop();
+      return {Status::Fault,std::nullopt};
+    }
+    result.proposal->target=*staged;
+    return result;
+  }
   void stop(){client_->stop();}
   ~Host(){
     stop();

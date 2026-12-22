@@ -4,7 +4,7 @@
 
 ## 现场入口
 
-控制机为 `kepler`，目录为 `/home/kepler/zyb/simple-1222/mode9-0d3ba3e21d3f`。开发机在 SIMPLE 初始位可以运行以下只读命令，加载参考并读取状态。命令结束即退出。
+控制机为 `kepler`，目录为 `/home/kepler/zyb/simple-1222/mode9-2e5b1ff618bb`。开发机在 SIMPLE 初始位可以运行以下只读命令，加载参考并读取状态。命令结束即退出。
 
 ```bash
 cd /home/zyb/research/projects/supermimic
@@ -12,6 +12,18 @@ cd /home/zyb/research/projects/supermimic
 ```
 
 要确认单项加载，把 `series` 换成 `bend` 等动作名。七段顺序为屈膝前摆、交替摆臂、展臂前推、转腰前伸、移重推掌、左臂抬起、交替挥手。`pd-check` 是另一套隔离程序。`rollout` 旧入口只写位置。以上命令均不能启动全身 PD 实机运动。
+
+## EVA 走路与本项目的关系
+
+**EVA 的真机配置确实启用了腿部关节 PD。** 控制机 `~/zyb/runtime/eva-owners/server` 记录的上次服务入口指向 `eva-50f752b8e8c3`。其启动脚本第 38 行与当前 `eva-d21f1771ba1d` 第 59 行都将腿设为主动关节 PD。该记录来自前一次开机，未据此认定某一时刻的实际输出力矩。版本和行号见[机上核对记录](../../../runtime/simple-1222/mode9-2324/site.log)。
+
+| 程序 | 输入与输出 | 可复用的部分 |
+|---|---|---|
+| EVA [walk_step](../../../runtime/eva-upgrade/EVA/robot_claw_agent/edge_motion.py#L110) | 通过 Pilot 或[本机速度发布器](../../../runtime/eva-upgrade/EVA/robot_claw_agent/edge_k2.py#L89)发送机身速度。Follow 的站走模型计算双腿目标。kepler_tcp 主站对腿做关节 PD，电机走 CST，躯干和手臂走 CSP | 可对照腿部控制和命令时序。速度归零回执只确认速度命令，不能作为 30 轴目标的采纳回执 |
+| 厂商 [humanoid_rl](../../../references/humanoid_rl/src/robot.cpp#L70) | 设定双腿 12 轴模式 9 并写一个完整的 SDK 数据包，臂腰没有填目标。初始化时清零，写入 kp/kd 的两行被注释 | 复用 SDK 结构和目标语义。其 RL_CONTROL 分支内部选增益，并对髋 pitch 和膝力矩分别乘 0.8 和 0.9 |
+| 本项目 SIMPLE | 每帧包含 22 路 Mode 9 关节目标、6 路主体位置目标和两路独立头部目标。SIMPLE 主站直接使用包内增益计算 PD，并将这些关节映射到驱动模式 10 | 保留策略的整包目标和每轴增益。不能先组整包再调厂商的腿部函数覆盖其中 12 轴 |
+
+控制机 `~/zsx/kepler_tcp` 与本地旧参考的文件哈希不同，以上结论以机上脚本和源文件为准。EVA 的 EtherCAT 服务与厂商 `control_node` 是同一总线的两个主站方案，本次没有并行启动或切换主站。
 
 ## 现场控制程序需要接入的位置
 
@@ -21,6 +33,7 @@ cd /home/zyb/research/projects/supermimic
 |---|---|
 | [mode9_host.hpp](../k2/simple/mode9_host.hpp) | C++17 控制端入口，管理非特权策略进程、私有连接和资源释放 |
 | [mode9_client.hpp](../k2/simple/mode9_client.hpp) | 传入 SDK 实际关节、IMU、控制端已接受目标，接收有时限的目标提议 |
+| [mode9_dispatch.hpp](../k2/simple/mode9_dispatch.hpp) | 已在 Host 内调用，核对整包目标、22 路增益、6 路主体位置模式、头部字段和上一拍采纳结果，将目标暂存到控制程序私有对象 |
 | [mode9_worker.py](../k2/simple/mode9_worker.py) | 只使用继承的本机连接，不监听网络端口，不操作控制权 |
 | [mode9_session.py](../k2/simple/mode9_session.py) | 首帧衔接、反馈时间核对、策略推理、回位检查和跨动作切换 |
 
@@ -46,6 +59,8 @@ cd /home/zyb/research/projects/supermimic
 
 ## 本次结果
 
-现场反馈路径、SDK 报文布局、C++ 与策略进程的接口均已分开验证。接口测试不连接电机。读到的实机命令仍为 28 轴模式 8，头部另计。缺少现场已验证控制程序的启动入口或源码位置，无法替它生成真实采纳结果，也没有用第二个程序争抢控制权。
+控制机已安装 `mode9-2e5b1ff618bb`。从已保存的 30,000 步策略输出读取七段共 4,140 帧目标。每帧用现有 SDK 编码器组包，经过与 `Host` 共用的 `Dispatch`。在独立测试进程中使用机上 SDK 的读写模板，存储为进程内私有数组，锁为进程内信号量。按源码校验和固定并提取机上 `EtherCAT_Command_Set_Simple()` 的函数体，给它提供测试位置误差和速度，全部电机调用替换为记录器。没有运行物理仿真、在线轨迹推理或真机运动。
 
-[现场只读记录](../../../runtime/simple-1222/mode9-2244/cli5.log) · [板端编译与接口测试](../../../runtime/simple-1222/mode9-2244/build5.log) · [协议测试](../../../runtime/simple-1222/mode9-2244/tests4.log)
+共核对 91,080 个 PD 轴次、33,120 个位置轴次。包括 4 个异常输入拒绝测试。该结果只验证目标字节、模式选择和计算公式，不衡量实际力矩或整机平衡。测试既没有打开真实命令段，也没有运行厂商电机库。当前安装的程序不会自行把模式 8 改成模式 9。现场交接和真实电机提交尚未完成。不能将返回的临时命令对象记作电机已经采纳。
+
+[厂商接收函数对照结果](../../../runtime/simple-1222/mode9-2324/dispatch2.log) · [控制机编译与连接](../../../runtime/simple-1222/mode9-2324/build2.log) · [协议测试](../../../runtime/simple-1222/mode9-2324/tests.log)
