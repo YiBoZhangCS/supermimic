@@ -14,7 +14,15 @@ from k2.simple.hybrid import ACTOR, LENGTHS
 from k2.simple.pd_hold import equilibrium_target
 from k2.simple.physics import scene, scene_xml
 
-PROGRAMS = ("online", "hybrid", "bridge", "hybrid_check", "pd_station", "pd_hold")
+PROGRAMS = (
+  "online",
+  "hybrid",
+  "bridge",
+  "hybrid_check",
+  "pd_station",
+  "pd_hold",
+  "pd_contract",
+)
 SOURCE = Path(__file__).resolve().parent
 
 

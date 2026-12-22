@@ -4,6 +4,7 @@ import ctypes as ct
 import json
 import struct
 import time
+from contextlib import contextmanager
 
 import numpy as np
 
@@ -11,11 +12,12 @@ SHM_RDONLY = 0o10000  # Linux sys/shm.h
 SIZES = (708, 568, 36)
 
 
-def snapshots(count=500):
+@contextmanager
+def read_segments():
+  """Attach the three existing SDK segments as read-only mappings."""
   lib = ct.CDLL(None, use_errno=True)
   lib.shmat.restype = ct.c_void_p
   pointers = []
-  data = []
   try:
     for key_number in range(1, 4):
       key = lib.ftok(b"/home/", key_number)
@@ -32,16 +34,22 @@ def snapshots(count=500):
     def read():
       return tuple(ct.string_at(p, n) for p, n in zip(pointers, SIZES, strict=True))
 
-    for _ in range(count):
-      a = read()
-      # Best effort only. The SDK state fields do not contain a source timestamp.
-      if a == read():
-        data.append(a)
-      time.sleep(0.005)
-    return data
+    yield read
   finally:
     for ptr in pointers:
       lib.shmdt(ptr)
+
+
+def snapshots(count=500):
+  data = []
+  with read_segments() as read:
+    for _ in range(count):
+      a = read()
+      # Best effort only. The ABI has no source sequence number.
+      if a == read():
+        data.append(a)
+      time.sleep(0.005)
+  return data
 
 
 def summarize(records):

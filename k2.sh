@@ -18,7 +18,7 @@ mode() {
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_IPV4_INTERFACE=enp6s0 CYCLONEDDS_URI=file:///home/kepler/.ros/cyclonedds.xml ROS_DOMAIN_ID=48
     exec /usr/bin/python3 -sB -c $code $2"
 }
-[[ $# == 1 || ( $# == 2 && ( $1 == pd-check || $1 == hybrid-check || $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh boot-check | prepare | status | ground-check | pd-check 动作名或series | hybrid-check shift_press|wave_arc | rollout-check [pair|bend|alternate] | rollout pair|bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
+[[ $# == 1 || ( $# == 2 && ( $1 == mode9-prepare || $1 == pd-check || $1 == hybrid-check || $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh boot-check | prepare | status | ground-check | mode9-prepare [动作名或series] | pd-check 动作名或series | hybrid-check shift_press|wave_arc | rollout-check [pair|bend|alternate] | rollout pair|bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
 case "$1" in
   boot-check) mode -T boot-check ;;
   prepare) mode -t prepare; mode -T status ;;
@@ -69,8 +69,9 @@ case "$1" in
       arm-return) exec "${ssh_cmd[@]}" -t kepler-orin "cd $dir && bash arm_trial.sh return --execute" ;;
     esac ;;
   simple|stand) mode -t "$1" ;;
-  pd-check)
+  mode9-prepare|pd-check)
     clips="${2:-}"
+    if [[ $1 == mode9-prepare && $# == 1 ]]; then clips=series; fi
     if [[ $clips == series ]]; then
       clips=bend,alternate,open_close,reach_turn,shift_press,lift,wave_arc
     fi
@@ -85,6 +86,28 @@ case "$1" in
         *) echo '动作名未收录' >&2; exit 2 ;;
       esac
     done
+    if [[ $1 == mode9-prepare ]]; then
+      mode -T check-simple
+      echo '加载实机策略组件，读取现场关节、IMU 和驱动状态。不会切换模式或发动作。'
+      "${ssh_cmd[@]}" -T kepler "set -eo pipefail
+        cd /home/kepler/zyb/simple-1222/mode9-123d25cdfd28
+        test \$(pwd -P) = /home/kepler/zyb/simple-1222/mode9-123d25cdfd28
+        echo '123d25cdfd28954d455e8eb6966471c821e798150edb993695cb7098ce8fe13b  checksums' | sha256sum --quiet -c -
+        sha256sum --quiet -c checksums
+        umask 077
+        exec 9>../.position-rollout.lock
+        flock -n 9 || { echo '已有策略进程' >&2; exit 2; }
+        unset PYTHONPATH
+        export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONNOUSERSITE=1 CUDA_VISIBLE_DEVICES=''
+        exec taskset -c 0,1,3 /home/kepler/miniconda3/envs/supersonic/bin/python -B mode9_prepare.py $clips" |
+        python3 -c 'import json,sys
+r=json.load(sys.stdin)
+print("模型 {policy_step} 步 · {frames} 帧现场反馈 · 策略 {policy_pd_axes} PD + {policy_position_axes} 位置".format(**r))
+print("现场命令区 · 模式 8 共 {robot_mode8_command_axes} 轴 · 模式 9 共 {robot_mode9_command_axes} 轴 · 头部另计".format(**r))
+print("未接管。没有输出电机指令。")'
+      mode -T check-simple
+      exit 0
+    fi
     echo '全身 PD 板端隔离测试。使用落地静态样本初始化，反馈来自板载 MuJoCo，不写电机。'
     "${ssh_cmd[@]}" -T kepler "set -eo pipefail
       cd /home/kepler/zyb/simple-1222/pd-d590077c5c27

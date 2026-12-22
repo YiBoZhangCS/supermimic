@@ -20,15 +20,15 @@ from scipy.spatial.transform import Rotation
 
 if __package__:
   from k2.simple.bridge import Codec
-  from k2.simple.hybrid import LENGTHS, PD, POS, RETURN, Hybrid
-  from k2.simple.hybrid_check import decode_command
+  from k2.simple.hybrid import PD, POS, Hybrid
   from k2.simple.online import simulate_packets
+  from k2.simple.pd_contract import inspect, return_stats, schedule
   from k2.simple.pd_hold import capture_pose
 else:
   from bridge import Codec
-  from hybrid import LENGTHS, PD, POS, RETURN, Hybrid
-  from hybrid_check import decode_command
+  from hybrid import PD, POS, Hybrid
   from online import simulate_packets
+  from pd_contract import inspect, return_stats, schedule
   from pd_hold import capture_pose
 
 
@@ -121,34 +121,6 @@ def entry(root, codec):
   return q, v, effort, preload, rp, state, inertial
 
 
-def schedule(case):
-  """Map cumulative packet indices to a sequence of standing-to-standing clips."""
-  names = case.split(",")
-  if not 1 <= len(names) <= 8 or not all(k in LENGTHS for k in names):
-    raise ValueError("expected one to eight known references")
-  start = 0
-  cuts = {}
-  for name in names:
-    cuts[start] = name
-    start += LENGTHS[name] + RETURN
-  return cuts, start
-
-
-def return_stats(positions, home, v):
-  a = np.asarray(positions)
-  if a.shape != (25, 30):
-    raise ValueError("incomplete return window")
-  err = float(abs(a - home).max())
-  span = float(np.ptp(a, axis=0).max())
-  speed = float(np.max(abs(v)))
-  return dict(
-    error_rad=err,
-    range_rad=span,
-    speed_rad_s=speed,
-    settled=bool(err < 0.008 and span < 0.003 and speed < 0.01),
-  )
-
-
 def worker(chan, root, case, event, at):
   """Only replies to the parent's private pipe. No plant or driver handle."""
   with np.load(root / "support.npz", allow_pickle=False) as f:
@@ -235,16 +207,6 @@ def observed(codec, state, imu, height):
   v[14:16] = 0.0
   quat = Rotation.from_euler("xyz", rpy).as_quat()[[3, 0, 1, 2]]
   return np.r_[0.0, 0.0, height, quat, q], np.r_[np.zeros(3), gyro, v]
-
-
-def inspect(packet, codec, prev):
-  target = decode_command(packet, codec.order)
-  a = (target - codec.rest) / codec.scale
-  if not (np.all(a >= codec.low - 1e-5) and np.all(a <= codec.high + 1e-5)):
-    raise ValueError("proposal bounds")
-  if prev is not None and abs(target - prev).max() > 0.035001:
-    raise ValueError("proposal step")
-  return target
 
 
 def run(root, case, event, at, *, paced=False):
