@@ -16,7 +16,7 @@ mode() {
     export RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_IPV4_INTERFACE=enp6s0 CYCLONEDDS_URI=file:///home/kepler/.ros/cyclonedds.xml ROS_DOMAIN_ID=48
     exec /usr/bin/python3 -sB -c $code $2"
 }
-[[ $# == 1 || ( $# == 2 && ( $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh status | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
+[[ $# == 1 || ( $# == 2 && ( $1 == rollout || $1 == rollout-check || $1 == run || $1 == policy || $1 == rehearse || $1 == replay ) ) ]] || { echo '用法 ./k2.sh status | rollout-check [bend|alternate] | rollout bend|alternate | home-check | home | run|rehearse [bend|alternate|reach_turn|open_close|dance|jog] | lift-check | lift | lower | arm-check | arm-out | arm-return | simple | policy|replay [动作名] | stand';exit 2; }
 case "$1" in
   status)
     "${ssh_cmd[@]}" -T kepler 'for s in ethercat kepler-imu kepler-k2-control-node kepler-control-api kepler-humanoid-rl; do echo "$s $(systemctl is-active "$s.service")"; done
@@ -57,6 +57,23 @@ case "$1" in
       arm-return) exec "${ssh_cmd[@]}" -t kepler-orin "cd $dir && bash arm_trial.sh return --execute" ;;
     esac ;;
   simple|stand) mode -t "$1" ;;
+  rollout|rollout-check)
+    if [[ "$1" == rollout && $# != 2 ]]; then
+      echo "真机动作必须明确指定 bend 或 alternate" >&2
+      exit 2
+    fi
+    case "${2:-bend}" in bend|alternate) ;; *) echo "此真机入口仅支持 bend、alternate" >&2; exit 2 ;; esac
+    dir=/home/kepler/zyb/simple-1222/pos-fb5e88ff026c
+    mode -T check-simple
+    if [[ "$1" == rollout-check ]]; then
+      exec python3 -B -m k2.simple.presence --folder "$dir" --case "${2:-bend}"
+    fi
+    [[ -t 0 && -t 1 ]] || { echo "真机需要交互终端" >&2; exit 2; }
+    echo 'SIMPLE 真机试验。双腿、双臂将运动。仅在可靠承载吊挂及独立急停值守下继续。'
+    python3 -B -m k2.simple.presence --folder "$dir" --case "$2" --live
+    mode -T check-simple
+    echo "已确认 SIMPLE 初始位。下一条需单独启动。"
+    ;;
   policy|replay)
     probe="${2:-hold}"
     case "$probe" in hold|arm_probe|reach|turn|lift|dance|jog|bend|alternate|reach_turn|open_close) ;; *) exit 2 ;; esac
