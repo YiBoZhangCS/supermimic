@@ -38,6 +38,7 @@ class Controller:
     self.t = 0
     self.previous_q = None
     self.previous_ns = None
+    self.imu_ns = None
     self.yaw_offset = None
     self.failed = False
     opts = ort.SessionOptions()
@@ -62,6 +63,8 @@ class Controller:
         0 <= now_ns - sample_ns < 20_000_000 and 0 <= now_ns - imu_ns < 20_000_000
       ):
         raise ValueError("feedback older than the policy period")
+      if self.imu_ns is not None and imu_ns <= self.imu_ns:
+        raise ValueError("old imu stamp")
       if self.previous_ns is not None and not (
         10_000_000 < sample_ns - self.previous_ns < 30_000_000
       ):
@@ -100,6 +103,7 @@ class Controller:
       packet = self.codec.encode(action)
       self.previous_q = q
       self.previous_ns = sample_ns
+      self.imu_ns = imu_ns
       self.t += 1
       return action, packet
     except Exception:
