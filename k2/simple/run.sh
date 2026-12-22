@@ -3,14 +3,15 @@
 set -euo pipefail
 umask 077
 source k2/env.sh
-: "${RUN_ID:?}" "${GPU_UUID:?}" "${DEADLINE:?}" "${PACK:?}"
+: "${RUN_ID:?}" "${GPU_UUID:?}" "${DEADLINE:?}" "${PITCH:?}"
 [[ $RUN_ID =~ ^k2-simple-[a-z0-9-]+$ && $DEADLINE =~ ^[0-9]+$ ]]
 [[ $(git rev-parse --abbrev-ref HEAD) == HEAD && -z $(git status --porcelain) ]]
 [[ $(nvidia-smi -i 6 --query-gpu=uuid --format=csv,noheader) == "$GPU_UUID" ]]
-[[ $(nvidia-smi -i 6 --query-gpu=memory.free --format=csv,noheader,nounits) -gt 46000 ]]
+[[ $(nvidia-smi -i 6 --query-gpu=memory.free --format=csv,noheader,nounits) -gt 51000 ]]
 [[ $(df -Pk "$SS" | awk 'END{print $4}') -gt 55000000 ]]
 [[ $((DEADLINE-$(date +%s))) -le 10800 && $((DEADLINE-$(date +%s))) -gt 150 ]]
-test -s "$PACK/manifest.json"
+PACK="$SS/pack02"
+test -s "$PITCH/receipt.json"
 exec 9>"$SS/logs/$RUN_ID.lock"; flock -n 9
 run="$SS/runs/$RUN_ID"
 log="$SS/logs/$RUN_ID"
@@ -34,16 +35,16 @@ trap cleanup EXIT
 train() {
   local remaining=$((DEADLINE-$(date +%s)-25))
   ((remaining>75))
-  timeout -k 20s "${remaining}s" "$PY" -u -m k2.train "$PACK" "$K2_XML" - "$run" \
+  timeout -k 20s "${remaining}s" "$PY" -u -m k2.train "$PACK" "$K2_XML" "$SS/runs/k2-sm-1221-b/actor-004396.pt" "$run" --pitch "$PITCH" \
     --simple --seed 1222 --deadline "$DEADLINE" "$@" >>"$log.train" 2>&1 &
   job=$!
   echo "$job" >>"$log.pid"
   wait "$job"
 }
 if [[ $# == 0 ]]; then
-  train --until 60
-  test -s "$run/parameter-delta-50.json"
-  if [[ ! -f $run/STOP ]]; then train --resume --from-step 60; fi
+  train --until 500
+  test -s "$run/parameter-delta-350.json"
+  if [[ ! -f $run/STOP ]]; then train --resume --from-step 500; fi
 else
   [[ $# == 2 && $1 =~ ^k2-simple-[a-z0-9-]+$ && $2 =~ ^[0-9]+$ ]]
   prior="$SS/runs/$1"
@@ -51,7 +52,7 @@ else
   test -s "$prior/resume-$tag.pt"
   mkdir "$run"
   ln "$prior/resume-$tag.pt" "$run/resume.pt"
-  cp "$prior/obs-$tag.pt" "$prior/config.json" "$run/"
+  cp "$prior/plant.json" "$prior/obs-$tag.pt" "$prior/config.json" "$run/"
   "$PY" - "$prior" "$run" "$2" <<'PY'
 from pathlib import Path
 import sys,json

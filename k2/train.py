@@ -57,7 +57,7 @@ def pitch_data(folder, meta):
 
 
 @torch.no_grad()
-def adapt_pitch_norm(r, channel, scale):
+def adapt_pitch_norm(r, channel, scale, actor_only=False):
   # Only the revised dimension and its velocity/action history change.
   # Retain the learned dynamics' sensitivity to the position/target difference.
   mu, sigma = (
@@ -80,6 +80,8 @@ def adapt_pitch_norm(r, channel, scale):
   set_moment(actor.obs_normalizer, 6 + PITCH, mu[0], sigma[0])
   set_moment(actor.obs_normalizer, 36 + PITCH, mu[1], sigma[1])
   set_moment(actor.obs_normalizer, 66 + PITCH, mu[0] / scale, sigma[0] / scale)
+  if actor_only:
+    return
   set_moment(r._dynamics.state_normalizer, 10 + PITCH, mu[0])
   set_moment(r._dynamics.action_normalizer, PITCH, mu[0])
 
@@ -188,6 +190,8 @@ def run(args):
   if torch.cuda.device_count() != 1:
     raise RuntimeError("select exactly one authorized GPU")
   steps, interval, decay, lr0, lr1 = STEPS, INTERVAL, DECAY, LR, MIN_LR
+  out = args.out
+  out.mkdir(exist_ok=args.resume)
   if args.simple:
     from k2.simple import learner
 
@@ -198,15 +202,15 @@ def run(args):
       learner.LR,
       learner.FLOOR,
     )
-    if args.pitch or args.seed != 1222:
+    if not args.pitch or args.seed != 1222:
       raise ValueError("incompatible SIMPLE configuration")
     meta, drives, contract = learner.prepare(args)
   else:
     meta = verify_pack(args.motion)
-  out = args.out
-  out.mkdir(exist_ok=args.resume)
   r = (
-    learner.build_simple(args, drives, contract) if args.simple else build(args, Runner)
+    learner.build_simple(args, drives, contract, Runner)
+    if args.simple
+    else build(args, Runner)
   )
   paper_adam(r)
   r.cfg.max_iterations, r.cfg.save_interval = steps, interval
@@ -251,10 +255,14 @@ def run(args):
   )
   if args.simple:
     identity.update(
-      profile="simple-stand-v1",
-      parent=None,
-      noise=0.035,
-      auxiliary="joint tracking and correction",
+      profile="simple-bones-v1",
+      parent=dict(
+        sha=learner.SOURCE, step=4396, sha256=learner.PARENT, transfer=["actor"]
+      ),
+      noise=0.1,
+      wm_warmup=learner.WARMUP,
+      wm_lr=0.0002,
+      wm_cosine=250000,
       sim_dt=0.001,
       decimation=20,
     )
@@ -262,10 +270,11 @@ def run(args):
     info, channel = pitch_data(args.pitch, meta)
     identity["pitch"] = info
     identity["pitch_loss_weight"] = PITCH_WEIGHT
-    identity["profile"] = "k2-face-axis"
-    identity["parent"].update(
-      sha=STAGE_B, step=args.transfer_step, sha256=args.transfer_sha
-    )
+    if not args.simple:
+      identity["profile"] = "k2-face-axis"
+      identity["parent"].update(
+        sha=STAGE_B, step=args.transfer_step, sha256=args.transfer_sha
+      )
     r.pitch_scale = drives["head_pitch"]["scale"]
     with torch.inference_mode():
       if r.motion is not r.motion_cmd.motion or r.motion.time_step_total != len(
@@ -288,10 +297,13 @@ def run(args):
     if json.loads(rows[-1])["step"] != start:
       raise ValueError("archive uncheckpointed tail before resume")
   else:
-    if not args.simple:
+    if args.simple:
+      learner.warm_actor(r, args.parent, identity)
+    else:
       initialize(r, args.parent, identity)
     if args.pitch:
-      adapt_pitch_norm(r, channel, r.pitch_scale)
+      adapt_pitch_norm(r, channel, r.pitch_scale, actor_only=args.simple)
+      del channel
     start = 0
     (out / "config.json").write_text(json.dumps(identity, indent=2))
   print(
@@ -315,6 +327,7 @@ def run(args):
   for sig in (signal.SIGINT, signal.SIGTERM):
     signal.signal(sig, lambda signum, frame: stopping.append(str(signum)))
   window, logs = [], {}
+  wm_lr = 0.0002
   then, last = time.monotonic(), start
   for step in range(start, steps):
     r.step()
@@ -322,11 +335,21 @@ def run(args):
     if ratio(step) and r.replay_buffer.num_transitions >= 8:
       for opt in optimizers(r):
         opt.param_groups[0]["lr"].fill_(lr)
-      logs = update(r)
       if args.simple:
-        logs["simple_aux_loss"] = logs.pop("Policy/bc_loss")
-      if args.pitch:
-        logs["pitch_aux_loss"] = logs.pop("Policy/bc_loss")
+        wm_lr = 0.0002 * (
+          0.03 + 0.97 * 0.5 * (1 + math.cos(math.pi * min(step / 250000, 1)))
+        )
+        optimizers(r)[0].param_groups[0]["lr"].fill_(wm_lr)
+      if args.simple and step < learner.WARMUP:
+        cfg = r.cfg.wm
+        logs = r.world_model_learner.update(
+          r.replay_buffer.sample(cfg.horizon, cfg.batch_size)
+          for _ in range(cfg.num_batches)
+        )
+      else:
+        logs = update(r)
+        if args.pitch:
+          logs["pitch_aux_loss"] = logs.pop("Policy/bc_loss")
     with torch.no_grad():
       data = robot.data
       contact = data.geom_pos_w[:, feet, 2] < 0.008
@@ -340,12 +363,11 @@ def run(args):
             (data.actuator_force.abs() >= 0.99 * limits).float().mean(),
             (slip * contact).sum() / contact.sum().clamp_min(1),
             r.bound_fraction,
-            *([r.qerr, r.correction] if args.simple else []),
           ]
         )
       )
     it = step + 1
-    if it == start + 50:
+    if it == (max(start, learner.WARMUP) if args.simple else start) + 50:
       delta = {
         name: float(
           torch.stack(
@@ -384,7 +406,7 @@ def run(args):
         **{k: float(value) for k, value in logs.items()},
       )
       if args.simple:
-        row.update(joint_error_rad=v[6], correction_rad=v[7], time=time.time())
+        row.update(wm_lr=wm_lr, time=time.time())
       text = json.dumps(row, allow_nan=False)
       with (out / "metrics.jsonl").open("a") as f:
         f.write(text + "\n")
