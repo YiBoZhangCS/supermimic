@@ -41,18 +41,30 @@ def dump(path, data):
 def export(path, cfg, asset, out, step):
   ck = torch.load(path, map_location="cpu", weights_only=True)
   original = ck["identity"]
+  hybrid = cfg.get("profile") == "simple-bones-v1"
   if step == 0:
-    if digest(path) != BASE or ck["step"] != 230000:
+    if hybrid:
+      if digest(path) != cfg["parent"]["sha256"] or ck["step"] != cfg["parent"]["step"]:
+        raise ValueError("SIMPLE baseline identity")
+    elif digest(path) != BASE or ck["step"] != 230000:
       raise ValueError("baseline identity")
   elif ck["step"] != step or original != cfg:
     raise ValueError("checkpoint identity")
   validate(cfg["data"])
-  if (
-    any(original[k] != cfg[k] for k in ("data", "asset", "drives"))
-    or cfg["asset"] != SHA
-  ):
+  if any(original[k] != cfg[k] for k in ("data", "asset")) or cfg["asset"] != SHA:
     raise ValueError("incompatible plant")
-  spec = specification(model(asset), BODY30, REST, cfg["drives"])
+  if hybrid:
+    from k2.simple.plant import plant
+
+    drives, spec = plant(asset)
+    if cfg["drives"] != drives or any(
+      original["drives"][n]["scale"] != drives[n]["scale"] for n in BODY30
+    ):
+      raise ValueError("SIMPLE actuator mismatch")
+  else:
+    if original["drives"] != cfg["drives"]:
+      raise ValueError("incompatible drives")
+    spec = specification(model(asset), BODY30, REST, cfg["drives"])
   if json.loads(json.dumps(spec)) != cfg["contract"]:
     raise ValueError("action bounds")
   c = cfg["cfg"]

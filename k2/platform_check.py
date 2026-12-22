@@ -56,11 +56,17 @@ def to_body30(clip):
   return x
 
 
-def inputs(root):
+def inputs(root, spec=None):
   path = root / "raw/standwalk.npz"
-  with np.load(path) as clip:
-    for name in ("hold", "arm_probe", "standwalk"):
-      yield name, team_reference(dict(clip), name), path
+  if spec is None:
+    with np.load(path) as clip:
+      for name in ("hold", "arm_probe", "standwalk"):
+        yield name, team_reference(dict(clip), name), path
+  else:
+    from k2.simple.plant import demos
+
+    for name, x in demos(spec):
+      yield name, x, Path(__file__).with_name("simple") / "plant.py"
   paths = sorted((MOTIONS / "walk_dirs").glob("*/motion.npz"))
   if len(paths) != 8:
     raise ValueError("expected eight walking probes")
@@ -196,7 +202,8 @@ def main():
   dest = args.run / ("matched52" if args.matched else "platform52") / tag
   dest.mkdir(parents=True, exist_ok=False)
   rows = []
-  for name, x, source in inputs(root):
+  spec = cfg["contract"] if cfg["profile"] == "simple-bones-v1" else None
+  for name, x, source in inputs(root, spec):
     metrics, trajectory = trial(m, settings, session, drives, x)
     record = dict(name=name, reference=digest(source), **metrics)
     print(json.dumps(record, allow_nan=False), flush=True)

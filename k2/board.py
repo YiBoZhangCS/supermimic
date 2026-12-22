@@ -79,6 +79,29 @@ def main():
     )
     .replace('<section class="cols">', PANEL + '<section class="cols">', 1)
   )
+  simple = (
+    json.loads((run / "config.json").read_text()).get("profile") == "simple-bones-v1"
+  )
+  movies = MOVIES
+  if simple:
+    movies = {
+      "hold": "01 站立保持",
+      "arm_probe": "02 单臂微抬",
+      "reach": "03 双臂抬起",
+      "turn": "04 配合转腰",
+    }
+    board.HTML = (
+      board.HTML.replace("GPU 5", "GPU 6")
+      .replace("K2 全身跟踪 · SuperMimic", "SuperMimic · K2 SIMPLE 全身训练")
+      .replace("站立、抬臂、迈步三段", "四段站姿动作")
+      .replace(
+        "0 步为旧 230k 策略加相同目标限幅。",
+        "0 步为上轮 4396 策略在同一 SIMPLE 物理环境中的基线。",
+      )
+      .replace("finished+'/13'", "finished+'/14'")
+      .replace("lr:[", "wm_lr:['世界模型学习率'], lr:[")
+      .replace("独立物理仿真 · ONNX", "独立物理仿真 · ONNX  ·  22 轴 PD + 8 轴位置")
+    )
   logs = run.parents[1] / "logs"
   deadline = int((logs / (run.name + ".deadline")).read_text())
 
@@ -99,18 +122,18 @@ def main():
             pitch = sorted(
               t["pitch_rmse_deg"]
               for t in trials
-              if t["name"] in ("hold", "arm_probe", "standwalk")
+              if t["name"] in (movies if simple else ("hold", "arm_probe", "standwalk"))
               and "pitch_rmse_deg" in t
             )
-            if len(pitch) == 3:
+            if len(pitch) == (4 if simple else 3):
               record["platform"] = dict(
                 finished=sum(t["reason"] == "motion_end" for t in trials),
-                pitch=pitch[1],
+                pitch=sum(pitch[1:3]) / 2 if simple else pitch[1],
               )
         release = "final" if (run / "demo").is_dir() else "preview"
         videos = {
           k: ("500 步预览 · " if release == "preview" else "") + v
-          for k, v in MOVIES.items()
+          for k, v in movies.items()
           if (movie_path(release) / (k + ".mp4")).is_file()
         }
         final = logs / (run.name + ".final")
@@ -137,7 +160,7 @@ def main():
         )
         return
       match = re.fullmatch(r"/video/(preview|final)/([a-z_]+)\.mp4", self.path)
-      if match and match[2] in MOVIES:
+      if match and match[2] in movies:
         path = movie_path(match[1]) / (match[2] + ".mp4")
         if not path.is_file() or path.is_symlink():
           return self.send_error(404)
