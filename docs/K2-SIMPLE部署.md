@@ -1,120 +1,46 @@
-# K2 SIMPLE 部署 | 2026-12-22
+# K2 真机启动命令
 
-**训练已结束，选定 30,000 步。** [左臂现场首试命令](K2左臂现场首试.md) · [看板](http://127.0.0.1:17872/) · [机载部署入口](../k2/simple/deploy.py) · [训练与数据说明](K2架构.md)
-
-| 目标 | 使用路径 | 当前证据 |
-|---|---|---|
-| 执行一小段真实动作 | Orin 上的[前抬、检查、回收](K2左臂现场首试.md) | 从 30,000 步仿真响应提取两个端点，厂商 STAND 单臂位置任务。已装机、只读预检通过，运动未经实测 |
-| 跑 30 轴模型 | 第 1 节离线部署，第 2 节影子推理 | x86 机载模型可推理，实际 SIMPLE 反馈已读，未写电机 |
-| 让模型 50 Hz 接管全身 | 见第 3 节 | 当前不具备失联回退和可靠的已执行动作反馈，不提供无保护写端 |
-
-Run `k2-simple-1222-g6` 在北京时间 17:14:51 正常退出，末步 34,169，选模与录像在 17:35:39 前完成。训练、选模、打包退出码均为 0。训练集使用全部可用的 96,002 条动作。按原定规则从 15 个候选中选定 30,000 步，末步排第六。完整恢复包保留在 server-zhe 的 `/data3/zhangyibo/supersonic/runs/k2-simple-1222-g6/`，含 `resume-030000.pt` 和 `resume-034169.pt`。选中 Actor 的 SHA256 前缀为 `906ee5dd6ca7`，ONNX 为 `dbbac28a9811`。
-
-### 四个候选的独立复核
-
-相同 337 条留出动作，旧 Actor 在本轮新物理和参考下重新评估。验证程序限定 CPU，在 MuJoCo 中用 ONNX、50 Hz 策略和 1 kHz 物理闭环运行。未占用 GPU 3。表中腕误差是每条动作双腕空间误差 P95 的中位数，根误差是末帧水平偏差的中位数。提前终止均由根高度保护触发，指标包含已执行的截断片段。到末帧不保证动作质量。
-
-| Actor 步 | 到末帧 | 平均归一化回报 | 腕误差 cm | 腕 P95 超 50 cm | 根误差 cm | 头俯仰 RMSE 中位数 |
-|---|---:|---:|---:|---:|---:|---:|
-| 旧 4,396 | 322 | 0.7842 | 33.92 | 107 | 22.03 | 11.19° |
-| 15,000 | 327 | 0.8268 | 24.63 | 101 | 16.80 | 2.26° |
-| 22,500 | 329 | 0.8351 | 24.03 | 94 | 17.30 | 2.17° |
-| 27,500 | 329 | 0.8367 | 23.51 | 97 | 15.24 | 2.23° |
-| **30,000** | **329** | **0.8376** | **22.50** | **96** | **13.67** | **2.20°** |
-
-四个候选的固定筛选、延迟、四动作双条件和团队 52 轴平台分别为 64/64、16/16、8/8、14/14 到末帧。团队平台为位置控制对照。另用机载 SDK 编解码闭环，分别测正常、延迟一拍、基座增加 0.98 kg、关节零位偏差 ±0.005 rad 以及三项叠加。四个模型均完成 20/20，另对站立及转腰做 0/10/25 拍过渡和两种延迟，均完成 12/12。每个报告保留原因及轨迹。
-
-| 步数 | 20 次中最大腕 P95 | 最大根水平误差 | 25 拍过渡的最大单拍目标变化 |
-|---|---:|---:|---:|
-| 15,000 | 5.02 cm | 5.80 cm | 0.0340 rad |
-| 22,500 | 7.07 cm | 5.70 cm | 0.0270 rad |
-| 27,500 | 7.18 cm | 3.09 cm | 0.0296 rad |
-| 30,000 | 7.35 cm | 2.78 cm | 0.0289 rad |
-
-15,000 步在小动作中的腕误差更低，30,000 步在综合留出与根位移上更好。后者的左肘微抬相对保持动作约 0.047 rad，参考是 0.090 rad，仍有幅度不足。首试按较小的实际仿真幅度处理。不要直接尝试大范围动作。
-
-选定模型的全身仿真对照视频为 [站立](http://127.0.0.1:17872/video/final/hold.mp4) · [左臂](http://127.0.0.1:17872/video/final/arm_probe.mp4) · [双臂](http://127.0.0.1:17872/video/final/reach.mp4) · [转腰](http://127.0.0.1:17872/video/final/turn.mp4)。各 551 帧，50 Hz。首试只取其中的两个左臂关节端点。
-
-## 1. 从开发机部署
-
-以下命令不会启动服务、使能、切换模式或驱动电机。在能用 SSH 别名 `server-zhe`、`kepler` 的这台开发机上执行。无需在 Orin 配 Python、手动复制模型或修改配置文件。
+在开发机执行，模型和脚本已装到两块板子。先确认吊挂、清场、独立急停有人值守，无 VLA、手柄、TCP 主站或其他控制端。逐条运行，异常时停止操作，结果未知不要重发。断开 SSH 不会急停。
 
 ```bash
 cd /home/zyb/research/projects/supermimic
-CKPT=auto python3 -B -m k2.simple.deploy
 ```
 
-- `auto` 读取本轮 `selection.json`，通常在 GPU 退出后还需几分钟。选模完成后才有这个文件，录像与 337 条测试可继续在 CPU 上运行。未选出时明确退出，不自动取最后一步。
-- 手动选择只改上行中的 `auto`，如 `CKPT=30000`。也接受 `actor-005000.pt` 或 `resume-005000.pt` 作为步号，部署实际用同一步 Actor。必须已有完整恢复包、观测快照、选模集和 52 轴平台报告。训练中的日志末步通常还未保存。
-- 对应文件夹是 `kepler:~/zyb/simple-1222/step-<六位步号>-<ONNX哈希前10位>/`。二次执行会核对文件并重测。保留旧版本，程序不改当前控制服务。仅操作本机授权目录及本轮服务器 Run。
-- 成功时显示步号、模型哈希、`Kepler offline bundle`、`Logs`。核对 `enabled=false`、四段合计 2,200 拍、`fault_injection=5`。检查 `over_20ms`、`late` 和最大时延，任何超时都要留证排查。部署命令退出 0 只表示软件和离线核验运行完毕。
-- 此命令使用服务器上的固定训练源码 `c33c474`、评估 `a48ec79`、打包 `51c1531`；后续若另开 Run、换 SDK 或改变张量契约，应重新核对入口。机上环境为 `/home/kepler/miniconda3/envs/supersonic/bin/python`，没有更改安装包。
+## 1. 从服务全关启动
 
-## 2. 实机只读影子推理
+已在 STAND 且服务正常时跳到第 2 节。不要启动 `kepler-humanoid-rl`。
 
-仅供现场人员在控制组确认**已有厂商 SIMPLE 全身状态、IMU 在刷新、控制权唯一**后执行。脚本先走第 1 节相同的版本核验，再只读映射已有反馈和 IMU，输出的控制包直接丢弃。检测到团队 TCP 主站或缺少厂商 control_node 会退出。进程检查不能证明当前状态为 SIMPLE。不要在现有 VLA 控制服务运行时尝试切换。
-
-```bash
-cd /home/zyb/research/projects/supermimic
-CKPT=auto python3 -B -m k2.simple.deploy --shadow hold
-```
-
-| 参数 | 参考轨迹 | 观察重点 |
+| 顺序 | 命令 | 目的 |
 |---|---|---|
-| `hold` | 厂商站姿保持 | 首拍差值、IMU 方向、脚下稳定性 |
-| `arm_probe` | 左臂微抬、停留、回收 | 左右映射、肩肘方向 |
-| `reach` | 双臂抬起、停留、回收 | 两臂跟踪及身体补偿 |
-| `turn` | 双臂配合小角度转腰 | 腰 yaw/roll 顺序及躯干偏差 |
+| 1 | `ssh -t kepler 'sudo systemctl start ethercat kepler-imu'` | 启动总线和 IMU |
+| 2 | `ssh kepler 'ethercat master; ethercat slaves'` | 等待主站 Idle、40 个从站 PREOP 且无故障。已有其他主站时停在这里 |
+| 3 | `ssh -t kepler 'sudo systemctl start kepler-k2-control-node'` | **使能并自动回零**，等站姿稳定 |
+| 4 | `ssh -t kepler 'sudo systemctl start kepler-control-api'` | 启动 Orin 要用的接口。该服务也会拉起控制节点，勿提前启动 |
+| 5 | `./k2.sh status` | 确认前四项 active、腿部 RL inactive、40 OP +、STAND |
 
-每段 11 秒，起止均有站立保持。只读影子模式下机器人不会由这个程序带动。日志中的上一拍是影子提议，时钟是读端时间，不能证明驱动采纳或生产者数据新鲜度。
+## 2. 让左臂实际前抬、回收
 
-### 本轮真机只读结果
+保持 STAND。执行 30,000 步模型仿真提取的两个位置端点，手端主要向前移动约 6 cm。若已在前抬终点，核对状态后只做回收。
 
-机载包 `kepler:~/zyb/simple-1222/step-030000-dbbac28a98/`。离线回放 2,200 拍，动作与目标最大绝对差分别为 5.98e-6、1.55e-6 rad。纯回放最大 11.35 ms，SDK 报文路径最大 6.85 ms，两者均无超过 20 ms 的拍，5 个异常输入被拒。一次运行的结果不能保证持续时延。
+| 命令 | 目的 |
+|---|---|
+| `./k2.sh status` | 看模式和左肩、左肘角。站姿约 2.98°、5.73°，前抬约 7.85°、8.44° |
+| `./k2.sh arm-check` | 从站姿只读检查起点和驱动状态 |
+| `./k2.sh arm-out` | 输入 `K2 LEFT OUT`，前抬一次 |
+| `./k2.sh arm-return` | 确认前抬到位且现场稳定后输入 `K2 LEFT RETURN`，回收一次 |
 
-厂商控制服务启动使能、回零至 STAND 后，经单独确认完成 STAND → SIMPLE → STAND。进入 SIMPLE 会由厂商重新设置保持目标，返回时也会回零。**未发送策略动作**。STAND 下 ROS 在更新而 SIMPLE 反馈区未刷新，因此不要在 STAND 运行影子命令。SIMPLE 内的 `hold` 共 550 拍，读端间隔 P95 20.028 ms、最大 20.970 ms。首拍最大候选目标差 0.231 rad，整段最大 0.530 rad，534 拍的最大差位于右踝 pitch。它是虚拟目标与站姿间的差值，不代表机器人真的转了这个角度。
+每次运动应看到 `SUCCEEDED`、`CONTROL released` 和 `ROS closed`。厂商接口不支持软件取消，异常时按现场急停规程处理。
 
-另一次只读采集保留 77 拍，随后双读不一致触发退出。用[离线诊断](../k2/simple/diagnose.py)比较同样长度的输入。真实静止反馈加上一拍提议时，最大轴差的中位数为 0.473 rad。冻结仿真首帧为 0.435 rad，使用仿真闭环轨迹为 0.149 rad，真实静止反馈配以上拍测量角反算的保持目标为 0.208 rad。最后一项仅是敏感性对照，不能视为已施加动作。静止状态与动作历史错配会显著放大偏差。
+## 3. 切到 SIMPLE 跑全身 Policy
 
-## 3. 全身策略接管前仍需确认
+先回收到初始站姿，确认没有其他写端。**此处用真实反馈做 50 Hz 推理，丢弃动作输出，机器人不会跟随策略运动。** 全身写入和失联回退尚未通过验证。
 
-- 机上 SIMPLE 可用的依据为厂商反馈和现装代码。本次选用单主站，未采用 MIT。候选为腿 12、腰 2、双肩 6 和双肘 pitch 2 共 22 轴关节 PD。头 2、腕 4 和未获增益的肘 yaw 2 共 8 轴用位置目标。位置伺服的仿真响应只是假设，需实测核对。不要把位置轴的仿真增益写成 PD。
-- `online.Controller.step` 接收 568 字节反馈、36 字节 IMU、时间戳和上一拍已施加的动作，计算一个 708 字节候选包。模型 50 Hz，原生全身反馈、策略 Body30 顺序不同，按名称重排。头部角度由度转弧度，头速由相邻观测估计。暂假设 IMU 的三维姿态为 RPY、角速度为机身系 rad/s，首帧对齐航向。机上姿态与观测来源需先核实。
-- 操作前核对独立急停、现场保护、旧写端撤权、接管时初始目标和退出后的支撑。SIMPLE 包没有源序号及有效期，应用端丢弃一帧或退出不保证底层会停止执行旧目标。需验证控制侧超时接管、连续目标与失联回退。从 `STAND` 到 PD 的过渡仅有仿真诊断。不得依据预览包直接使能。
-- 全身 SIMPLE 包包含机载推理、反馈解包、指令构造与只读影子程序，**未接通全身电机写端**。单改 `CKPT` 能完成机载运行，无法保证机器人实际模仿动作。不要将此模型直接覆盖到原来的 705 → 12 站走服务。
+| 命令 | 目的 |
+|---|---|
+| `./k2.sh simple` | 输入 `K2 SIMPLE`，切到 SIMPLE，厂商控制器会重新下发保持目标 |
+| `./k2.sh policy hold` | 用机载 30,000 步 ONNX 做 11 秒站立影子推理，正常结束显示第 549 帧和 `enabled=false` |
+| `./k2.sh policy arm_probe` | 可选，改用左臂参考。也可选 `reach` 或 `turn` |
+| `./k2.sh stand` | 确认推理退出、现场允许回零后输入 `K2 STAND`，切回 STAND，**会自动回零** |
+| `./k2.sh status` | 确认 STAND。此时仍使能，按现场规程收机 |
 
-## 4. 检查训练结束与续训
-
-在 server-zhe 上核对。训练截止前约 90 秒预留写盘时间，CPU 选模、最终测试和渲染有各自的退出记录。
-
-```bash
-cd ~/research/runtime/supermimic-c33c474
-source k2/env.sh
-id=k2-simple-1222-g6
-run="$SS/runs/$id"
-tail -1 "$run/metrics.jsonl"
-ls -lh "$run"/resume-*.pt
-for f in "$SS/logs/$id".{final,eval-exit,finish-exit}; do
-  if test -f "$f"; then echo "$f $(cat "$f")"; else echo "$f 尚未退出"; fi
-done
-test ! -f "$run/selection.json" || "$PY" -c 'import json,sys;print(json.load(open(sys.argv[1]))["best"])' "$run/selection.json"
-```
-
-如本机隧道已断开，开发机可重新打开 `ssh -NT -o ExitOnForwardFailure=yes -L 127.0.0.1:17872:127.0.0.1:17872 server-zhe`。与训练和推理进程相互独立。
-
-**仅在另获 GPU 6 时段后**，从原训练目录继续到新的 Run。下例从选中的第 30,000 步恢复，需要对应的 `resume-030000.pt` 和 `obs-030000.pt`。若要从训练终点继续，改用 `CKPT=34169`。原 Run 必须保留，避免破坏其完整状态的硬链接。
-
-```bash
-cd ~/research/runtime/supermimic-c33c474
-source k2/env.sh
-nvidia-smi -i 6
-df -h "$SS"
-export GPU_UUID=$(nvidia-smi -i 6 --query-gpu=uuid --format=csv,noheader)
-export PITCH="$SS/simple-head-1222"
-export RUN_ID=k2-simple-cont-$(date +%Y%m%d-%H%M%S)
-export DEADLINE=$(($(date +%s)+3600))
-CKPT=30000
-tmux new-session -d -s "$RUN_ID" -c "$PWD" "export GPU_UUID=$GPU_UUID PITCH=$PITCH RUN_ID=$RUN_ID DEADLINE=$DEADLINE; exec bash k2/simple/run.sh k2-simple-1222-g6 $CKPT >$SS/logs/$RUN_ID.shell 2>&1"
-```
-
-上例的新时长为 1 h，按当次授权调整。训练程序要求单次最多 3 h。核查新目录 `continued-from.json`、`resume-check-*.json` 的 refreshed 和 `parameter-delta-*.json`。恢复内容包括世界模型、Actor、Critic、三路优化器、回放池、采样器、仿真状态、历史、随机状态和调度步数。新 Run 不自动继承旧 Run 的选模或部署任务。
+[更换 checkpoint、评估与续训](K2-SIMPLE评估与续训.md)

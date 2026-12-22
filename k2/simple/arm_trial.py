@@ -168,42 +168,61 @@ def run(robot, identity, plan, direction, execute):
   require(0.055 < span < 0.065, "unexpected FK displacement")
   print("FK samples m", np.round(points, 5).tolist(), flush=True)
   streams = deque(maxlen=80), deque(maxlen=80)
-  with (
-    robot.stream_joints(lambda m: streams[0].append((time.monotonic(), m))),
-    robot.stream_actuators(lambda m: streams[1].append((time.monotonic(), m))),
-  ):
-    time.sleep(0.65)
-    verify(robot, streams, names, start, identity)
-    if not execute:
-      print("CHECK ONLY. No lease, no motion.")
-      return
-    require(sys.stdin.isatty() and sys.stdout.isatty(), "interactive operator required")
-    phrase = "K2 LEFT " + direction.upper()
-    print(
-      "现场确认吊挂、清场、独立急停值守、空手无接触、无其他控制端。一次左臂运动，不能软件撤销。"
-    )
-    require(input(f"确认执行请输入 {phrase} > ") == phrase, "not confirmed")
-    verify(robot, streams, names, start, identity)
-    robot.acquire_control(timeout_s=2)
-    time.sleep(0.35)
-    verify(robot, streams, names, start, identity)
-    task = robot.move_arm(
-      "left",
-      arm_deg(names, end),
-      motion_type="AbsJoint",
-      feedrate=0.05,
-      detect_mode="collision_stop",
-      submit_timeout_s=3,
-    )
-    print("Submitted", task.task_id, task.request_id, flush=True)
-    result = task.wait(timeout_s=20)
+  # SDK 0.1.0 keeps both subscriptions in Robot._subscriptions until close.
+  # Its per-stream __exit__ destroys handles while spin is still polling.
+  robot.stream_joints(lambda m: streams[0].append((time.monotonic(), m)))
+  robot.stream_actuators(lambda m: streams[1].append((time.monotonic(), m)))
+  time.sleep(0.65)
+  verify(robot, streams, names, start, identity)
+  if not execute:
+    print("CHECK ONLY. No lease, no motion.")
+    return
+  require(sys.stdin.isatty() and sys.stdout.isatty(), "interactive operator required")
+  phrase = "K2 LEFT " + direction.upper()
+  print(
+    "现场确认吊挂、清场、独立急停值守、空手无接触、无其他控制端。一次左臂运动，不能软件撤销。"
+  )
+  require(input(f"确认执行请输入 {phrase} > ") == phrase, "not confirmed")
+  verify(robot, streams, names, start, identity)
+  robot.acquire_control(timeout_s=2)
+  time.sleep(0.35)
+  verify(robot, streams, names, start, identity)
+  task = robot.move_arm(
+    "left",
+    arm_deg(names, end),
+    motion_type="AbsJoint",
+    feedrate=0.05,
+    detect_mode="collision_stop",
+    submit_timeout_s=3,
+  )
+  print("Submitted", task.task_id, task.request_id, flush=True)
+  result = task.wait(timeout_s=20)
+  require(
+    result.phase == "SUCCEEDED" and result.error_code == 0,
+    f"{result.phase} {result.error_message}",
+  )
+  time.sleep(0.65)
+  verify(robot, streams, names, end, identity)
+  print("SUCCEEDED, endpoint verified. No further motion requested.")
+
+
+def finish(robot):
+  """Lease RPC needs spin. Stop spin before Robot.close destroys ROS entities."""
+  try:
+    # SDK 0.1.0 is idempotent and sends no request without a local lease.
+    released = robot.release_control(timeout_s=2)
+    if released is not None:
+      require(released.accepted, "lease release rejected")
+      print("CONTROL released", flush=True)
+  finally:
+    executor, thread = robot._executor, robot._spin_thread
+    running = thread.is_alive()
+    done = executor.shutdown(timeout_sec=2.0)
+    thread.join(timeout=2.0)
     require(
-      result.phase == "SUCCEEDED" and result.error_code == 0,
-      f"{result.phase} {result.error_message}",
+      running and done and not thread.is_alive(),
+      "unexpected SDK spin thread exit or shutdown timeout",
     )
-    time.sleep(0.65)
-    verify(robot, streams, names, end, identity)
-    print("SUCCEEDED, endpoint verified. No further motion requested.")
 
 
 def main():
@@ -216,7 +235,11 @@ def main():
   from kpl_control_sdk import Robot
 
   with Robot.connect(robot_ip=ip, exclusive=False) as robot:
-    run(robot, identity, plan, args.direction, args.execute)
+    try:
+      run(robot, identity, plan, args.direction, args.execute)
+    finally:
+      finish(robot)
+  print("ROS closed", flush=True)
 
 
 if __name__ == "__main__":

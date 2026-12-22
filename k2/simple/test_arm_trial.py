@@ -186,3 +186,35 @@ def test_one_task_at_most(robot, mode, monkeypatch):
   else:
     assert log[:6] == ["verify", "verify", "lease", "verify", "submit", "wait"]
     assert log.count("submit") == 1
+
+
+@pytest.mark.parametrize(
+  "mode", ["readonly", "released", "release_failed", "spin_failed", "timeout"]
+)
+def test_lease_before_spin_shutdown(robot, mode):
+  calls = []
+
+  def release(**kw):
+    calls.append("release")
+    if mode == "release_failed":
+      raise TimeoutError()
+    return None if mode == "readonly" else Msg(accepted=True)
+
+  def shutdown(**kw):
+    calls.append("stop")
+    return mode != "timeout"
+
+  def join(**kw):
+    calls.append("join")
+
+  robot.release_control = release
+  robot._executor = Msg(shutdown=shutdown)
+  robot._spin_thread = Msg(
+    join=join, is_alive=lambda: mode != "spin_failed" and "join" not in calls
+  )
+  if mode in ("readonly", "released"):
+    trial.finish(robot)
+  else:
+    with pytest.raises((RuntimeError, TimeoutError)):
+      trial.finish(robot)
+  assert calls == ["release", "stop", "join"]
