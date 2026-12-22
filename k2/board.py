@@ -106,7 +106,9 @@ def main():
   deadline = int((logs / (run.name + ".deadline")).read_text())
 
   def movie_path(release):
-    return run / ("demo" if release == "final" else "video-500")
+    return run / (
+      "demo" if release == "final" else "video-5000" if simple else "video-500"
+    )
 
   class Handler(board.make_handler(run, run)):
     def do_GET(self):
@@ -132,7 +134,12 @@ def main():
               )
         release = "final" if (run / "demo").is_dir() else "preview"
         videos = {
-          k: ("500 步预览 · " if release == "preview" else "") + v
+          k: (
+            f"{5000 if simple else 500} 步预览 · "
+            if release == "preview"
+            else "选定策略 · "
+          )
+          + v
           for k, v in movies.items()
           if (movie_path(release) / (k + ".mp4")).is_file()
         }
@@ -144,6 +151,10 @@ def main():
           if time.time() - (run / "metrics.jsonl").stat().st_mtime < 180
           else "超过 3 分钟无新指标，请检查日志"
         )
+        selection = run / "selection.json"
+        if selection.is_file():
+          best = json.loads(selection.read_text())["best"]
+          status += f" · 选中第 {best['step']} 步"
         self._send(
           json.dumps(
             dict(
