@@ -215,16 +215,25 @@ echo "Logs $tmp"
 
 def shadow(folder, case):
   # Never start or stop daemons here. Only use existing telemetry, read-only.
-  if not re.fullmatch(r"step-[0-9]{6}-[a-f0-9]{10}", folder) or case not in (
+  if folder == "graded-030000-32d08fa8c17a":
+    if case not in ("lift", "dance", "jog"):
+      raise ValueError("invalid graded reference")
+    integrity = "sha256sum --quiet -c sources.sha256"
+    entry = f"""-c 'from pathlib import Path; import shadow; shadow.run(Path.cwd(), "{case}", True)'"""
+  elif not re.fullmatch(r"step-[0-9]{6}-[a-f0-9]{10}", folder) or case not in (
     "hold",
     "arm_probe",
     "reach",
     "turn",
   ):
     raise ValueError("invalid release")
+  else:
+    integrity = ":"
+    entry = f"shadow.py --case {case} --local-read-only"
   command = f"""
 cd /home/kepler/zyb/simple-1222/{folder}
 test "$(realpath .)" = "$PWD"
+{integrity}
 sha256sum --quiet -c native.sha256
 if pgrep -x 'upper_body_tcp_|full_body_tcp_s' >/dev/null || ! pgrep -x control_node >/dev/null; then
   echo '控制服务不匹配，未读取共享内存。请现场确认 SIMPLE 状态和唯一主站。' >&2
@@ -236,7 +245,7 @@ out=$(mktemp -d ../.observe-XXXXXX)
 out=$(realpath "$out")
 export HOME=$out TMPDIR=$out XDG_CACHE_HOME=$out/cache
 echo "Read-only shadow log $out/{case}.jsonl" >&2
-nice -n 15 /home/kepler/miniconda3/envs/supersonic/bin/python -B shadow.py --case {case} --local-read-only >"$out/{case}.jsonl"
+nice -n 15 /home/kepler/miniconda3/envs/supersonic/bin/python -B {entry} >"$out/{case}.jsonl"
 head -1 "$out/{case}.jsonl"
 tail -1 "$out/{case}.jsonl"
 """

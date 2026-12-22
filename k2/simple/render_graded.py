@@ -1,0 +1,21 @@
+"""Side-by-side playback of the original reference and measured rollout."""
+
+import json
+import os
+import sys
+from pathlib import Path
+
+from k2.video import TITLES, movie, scene
+
+if __name__ == "__main__":
+  source, out = map(Path, sys.argv[1:])
+  metadata = json.loads((source / "manifest.json").read_text())
+  cfg = json.loads((source / "config.json").read_text())
+  m = scene(Path(os.environ["K2_XML"]), cfg["drives"])
+  m.vis.quality.shadowsize = 512
+  m.vis.quality.offsamples = 1
+  out.mkdir(exist_ok=False)
+  cases = {"lift": "左臂前抬", "dance": "原地萨尔萨", "jog": "起步慢跑"}
+  TITLES.update(cases)
+  for name in cases:
+    movie(m, source, name, metadata, out)
