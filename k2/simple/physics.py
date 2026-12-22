@@ -47,7 +47,17 @@ def scene(asset, params):
 
 
 def rollout(
-  m, session, params, x, net=None, scorer=None, observer=None, *, delay=0, bias=None
+  m,
+  session,
+  params,
+  x,
+  net=None,
+  scorer=None,
+  observer=None,
+  *,
+  delay=0,
+  bias=None,
+  controller=None,
 ):
   """Only the first frame initializes physics. All remaining steps use feedback."""
   validate_motion(x)
@@ -86,7 +96,27 @@ def rollout(
       break
     if t == count - 1:
       break
-    if bias is None:
+    if controller is not None:
+      from k2.simple.online import simulate_packets
+
+      q = d.qpos[7:] if bias is None else d.qpos[7:] + bias
+      wire, imu = simulate_packets(
+        q, d.qvel[6:], d.qpos[3:7], d.qvel[3:6], controller.codec.order
+      )
+      stamp = t * 20_000_000
+      proposal, packet = controller.step(
+        wire, imu, sample_ns=stamp, imu_ns=stamp, now_ns=stamp, previous_action=previous
+      )
+      controller.codec.check_packet(packet, proposal)
+      # Decode the actual serialized position fields back into policy order.
+      sent = np.frombuffer(packet[:672], dtype="<f4").reshape(28, 6)
+      h = np.frombuffer(packet[676:], dtype="<f8")
+      target = np.empty(30)
+      target[controller.codec.order] = np.r_[sent[:, 2], h[0], h[2]]
+      proposal = (target - controller.codec.rest) / drives.scale
+      if net is not None:
+        raise ValueError("use replay.py for direct export comparison")
+    elif bias is None:
       proposal, inputs = predict(session, d, history, x, t, previous)
     else:
       from supersonic.control import infer

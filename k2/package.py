@@ -116,7 +116,7 @@ def package(run, step, out, preview):
     )
     print(name, stats, flush=True)
   if hybrid:
-    for file in ("bridge.py", "abi.cpp"):
+    for file in ("bridge.py", "abi.cpp", "online.py"):
       shutil.copyfile(Path(__file__).parent / "simple" / file, out / file)
   manifest["sha256"] = {p.name: digest(p) for p in sorted(out.iterdir()) if p.is_file()}
   (out / "manifest.json").write_text(json.dumps(manifest, indent=2, allow_nan=False))
