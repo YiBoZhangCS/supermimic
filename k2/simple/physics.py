@@ -58,6 +58,8 @@ def rollout(
   delay=0,
   bias=None,
   controller=None,
+  interrupt=None,
+  stop_requested=None,
 ):
   """Only the first frame initializes physics. All remaining steps use feedback."""
   validate_motion(x)
@@ -95,6 +97,9 @@ def rollout(
       reason = "anchor_orientation"
       break
     if t == count - 1:
+      break
+    if interrupt is not None and interrupt(t):
+      reason = "operator_stop"
       break
     if controller is not None:
       from k2.simple.online import simulate_packets
@@ -139,6 +144,9 @@ def rollout(
         raw = net(torch.from_numpy(inputs)).numpy()[0]
       onnx_diff = max(onnx_diff, float(np.max(np.abs(raw - proposal))))
       np.testing.assert_allclose(raw, proposal, atol=5e-5, rtol=1e-4)
+    if stop_requested is not None and stop_requested():
+      reason = "operator_stop"
+      break
     if delay:
       if delay != 1:
         raise ValueError("expected one delayed frame")
@@ -182,7 +190,7 @@ def rollout(
   n = len(trace)
   qerr = trace[:, 7:] - x["joint_pos"][:n]
   xy = np.linalg.norm(trace[:, :2] - x["root_pos_w"][:n, :2], axis=1)
-  target_steps = np.diff(np.vstack([trace[0, 7:], targets]), axis=0)
+  target_steps = np.diff(np.vstack([trace[0, 7:], *targets]), axis=0)
   return trace, dict(
     reason=reason,
     frames=n,
@@ -194,9 +202,9 @@ def rollout(
     pitch_rmse_deg=float(np.degrees(np.sqrt(np.mean(qerr[:, 15] ** 2)))),
     arm_rmse_deg=float(np.degrees(np.sqrt(np.mean(qerr[:, 16:] ** 2)))),
     joint_rmse_rad=float(np.sqrt(np.mean(qerr**2))),
-    first_step_rad=float(abs(target_steps[0]).max()),
-    max_step_rad=float(abs(target_steps).max()),
-    saturated_fraction=float(np.mean(saturations) / 30),
+    first_step_rad=float(abs(target_steps[0]).max()) if targets else None,
+    max_step_rad=float(abs(target_steps).max()) if targets else None,
+    saturated_fraction=float(np.mean(saturations) / 30) if saturations else None,
     slip_mean_m_s=float(np.mean(slips)) if slips else None,
     onnx_max_abs=onnx_diff if net is not None else None,
     **(scorer.score(x, trace) if scorer is not None else {}),

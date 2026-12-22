@@ -49,8 +49,13 @@ def make(source, heldout, out):
   out.mkdir(parents=True, exist_ok=False)
   for f in ("config.json", "motion.onnx", "codec.so"):
     shutil.copyfile(source / f, out / f)
-  refs = dict(motions(cfg["contract"], heldout))
-  meta.update(cases={}, sha256={}, heldout_sha=digest(heldout))
+  if heldout is None:
+    from k2.simple.compact import standing_motions
+
+    refs = dict(standing_motions(cfg["contract"], asset))
+  else:
+    refs = dict(motions(cfg["contract"], heldout))
+  meta.update(cases={}, sha256={}, heldout_sha=digest(heldout) if heldout else None)
   for name, x in refs.items():
     np.savez_compressed(
       out / (name + ".npz"),

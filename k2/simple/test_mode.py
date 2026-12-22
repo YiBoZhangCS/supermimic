@@ -57,14 +57,14 @@ def test_reject_bad_feedback(monkeypatch, fault):
 @pytest.mark.parametrize(
   "action,source,target", [("simple", 100, 160), ("stand", 160, 100)]
 )
-@pytest.mark.parametrize("case", ["accept", "decline", "mismatch", "stuck"])
+@pytest.mark.parametrize("case", ["accept", "decline", "mismatch", "stuck", "already"])
 def test_operator_mode_mock(monkeypatch, action, source, target, case):
   """Simulate service acceptance while reported state remains the previous one."""
   import sys
   from types import SimpleNamespace as NS
 
   now = [0.0]
-  state = [source]
+  state = [target if case == "already" else source]
   calls = []
   callbacks = {}
 
@@ -108,9 +108,28 @@ def test_operator_mode_mock(monkeypatch, action, source, target, case):
   monkeypatch.setattr(
     "builtins.input", lambda _: "" if case == "decline" else "K2 " + action.upper()
   )
-  if case == "accept":
+  if case in ("accept", "already"):
     mode.command(node, action)
   else:
     with pytest.raises(SystemExit):
       mode.command(node, action)
-  assert len(calls) == (0 if case == "decline" else 1)
+  assert len(calls) == (0 if case in ("decline", "already") else 1)
+
+
+def test_paused_arm_reports_recovery(monkeypatch, capsys):
+  monkeypatch.setattr(mode.time, "monotonic", lambda: 10)
+  states, poses = samples(mode.STAND)
+  for _, pose in poses:
+    pose.position[12] = 0.236
+    pose.position[15] = 0.263
+  assert mode.confirm_samples(states, poses) == mode.STAND
+  output = capsys.readouterr().out
+  assert "left_shoulder_pitch" in output and "left_elbow_pitch" in output
+  assert "./k2.sh home" in output
+  with pytest.raises(SystemExit):
+    mode.confirm_samples(states, poses, mode.STAND)
+  for _, pose in poses:
+    pose.position[3] += 0.1
+  capsys.readouterr()
+  mode.confirm_samples(states, poses)
+  assert "./k2.sh home" not in capsys.readouterr().out

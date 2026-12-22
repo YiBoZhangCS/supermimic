@@ -94,20 +94,42 @@ def confirm_samples(states, poses, expected=None):
       and all(map(math.isfinite, msg.position)),
       "关节顺序或读数有误",
     )
-    if expected is not None:
-      check(
-        all(abs(v - h) < 0.008 for v, h in zip(msg.position, HOME, strict=True)),
-        "需要先回到初始站姿",
-      )
-  if expected is not None:
-    for axis in zip(*(m.position for _, m in poses[-20:]), strict=True):
-      check(max(axis) - min(axis) < 0.003, "关节未稳定")
+  latest = poses[-1][1].position
   print(
     LABEL[state],
     "左肩、肘角度",
-    [round(math.degrees(poses[-1][1].position[i]), 3) for i in (12, 15)],
+    [round(math.degrees(latest[i]), 3) for i in (12, 15)],
     flush=True,
   )
+  errors = []
+  for i, axis in enumerate(zip(*(m.position for _, m in poses[-20:]), strict=True)):
+    if expected is not None:
+      check(max(axis) - min(axis) < 0.003, "关节未稳定，停止操作")
+    if max(abs(v - HOME[i]) for v in axis) >= 0.008:
+      errors.append(i)
+  if errors:
+    detail = ", ".join(
+      f"{NAMES[i]} {math.degrees(latest[i]):.2f}° → {math.degrees(HOME[i]):.2f}°"
+      for i in errors
+    )
+    can_lower = (
+      state == STAND
+      and set(errors) <= {12, 15}
+      and all(
+        -0.002 <= latest[i] - HOME[i] <= limit + 0.002
+        for i, limit in ((12, 0.32), (15, 0.19))
+      )
+    )
+    note = (
+      "若上次为正常暂停且回程安全，运行 ./k2.sh home"
+      if can_lower
+      else "不符合左臂回收范围，请现场核查，勿重发或强切"
+    )
+    print(f"偏离初始站姿　{detail}。{note}", flush=True)
+    check(expected is None, "姿态检查未通过，未继续操作")
+  else:
+    print("初始站姿检查通过", flush=True)
+  return state
 
 
 def command(node, action):
@@ -147,16 +169,24 @@ def command(node, action):
       "未获取稳定状态",
     )
     # The installed JointState publisher sets stamp=0. Use receive times only.
-    confirm_samples(states, poses, expected)
+    return confirm_samples(states, poses, expected)
 
-  expected = {"status": None, "simple": STAND, "stand": SIMPLE, "check-simple": SIMPLE}[
-    action
-  ]
-  observe(expected)
-  if action in ("status", "check-simple"):
+  expected = {
+    "status": None,
+    "simple": STAND,
+    "stand": SIMPLE,
+    "check-simple": SIMPLE,
+    "check-home": STAND,
+  }[action]
+  if action in ("status", "check-simple", "check-home"):
+    observe(expected)
     return
-  check(sys.stdin.isatty() and sys.stdout.isatty(), "需要交互终端")
   target = SIMPLE if action == "simple" else STAND
+  if observe(None) == target:
+    print(f"已在 {LABEL[target]}，不重复切换，不会重新回零。")
+    return
+  confirm_samples(states, poses, expected)
+  check(sys.stdin.isatty() and sys.stdout.isatty(), "需要交互终端")
   client = node.create_client(CoreState, "/kpl/_control/state/command")
   check(client.wait_for_service(timeout_sec=3), "状态服务不可用")
   print(
@@ -191,7 +221,9 @@ def command(node, action):
 
 def main():
   p = argparse.ArgumentParser()
-  p.add_argument("action", choices=("status", "simple", "stand", "check-simple"))
+  p.add_argument(
+    "action", choices=("status", "simple", "stand", "check-simple", "check-home")
+  )
   args = p.parse_args()
   preflight()
   import rclpy

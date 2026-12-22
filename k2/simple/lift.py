@@ -121,10 +121,12 @@ def session(proc, actor, direction, keys):
 
 def main():
   p = argparse.ArgumentParser(allow_abbrev=False)
-  p.add_argument("direction", choices=("lift", "lower", "lift-check", "rehearse"))
+  p.add_argument(
+    "direction", choices=("lift", "lower", "lift-check", "lower-check", "rehearse")
+  )
   opt = p.parse_args().direction
-  live = opt != "lift-check"
-  direction = "lower" if opt == "lower" else "lift"
+  live = opt not in ("lift-check", "lower-check")
+  direction = "lower" if opt in ("lower", "lower-check") else "lift"
   actor = Actor()
   cmd = f"cd /home/kepler/zyb/simple-1222/lift-{version()} && exec bash lift_board.sh {direction}"
   if live:

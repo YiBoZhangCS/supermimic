@@ -42,7 +42,7 @@ def grid(scn, center):
       scn.ngeom += 1
 
 
-def movie(m, folder, name, meta, out):
+def movie(m, folder, name, meta, out, *, coordination=False):
   step = meta["step"]
   with np.load(folder / (name + ".npz"), allow_pickle=False) as x:
     trace = x["trace"]
@@ -123,9 +123,14 @@ def movie(m, folder, name, meta, out):
           frame.paste(Image.fromarray(render.render()), (480 * j, 46))
         draw.line((480, 46, 480, 494), fill="#101f2b", width=2)
         error = 100 * np.linalg.norm(wrists[0] - wrists[1], axis=1)
+        detail = f"双腕误差  {error[0]:.1f} / {error[1]:.1f} cm"
+        if coordination:
+          knee = np.degrees(actual[7 + np.array([3, 9])])
+          excursion = np.linalg.norm(actual[:2] - trace[0, :2]) * 100
+          detail = f"左膝 {knee[0]:.1f}°    右膝 {knee[1]:.1f}°    ·    骨盆水平位移 {excursion:.1f} cm"
         draw.text(
           (18, 504),
-          f"{i / 50:05.2f} / {(len(reference) - 1) / 50:.2f} s     ·     双腕误差  {error[0]:.1f} / {error[1]:.1f} cm",
+          f"{i / 50:05.2f} / {(len(reference) - 1) / 50:.2f} s     ·     {detail}",
           font=small,
           fill="#dbebf4",
         )

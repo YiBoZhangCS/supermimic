@@ -16,6 +16,8 @@ if __name__ == "__main__":
   m.vis.quality.offsamples = 1
   out.mkdir(exist_ok=False)
   cases = {"lift": "左臂前抬", "dance": "原地萨尔萨", "jog": "起步慢跑"}
+  if "bend" in metadata["cases"]:
+    cases = {"bend": "原地屈膝 · 双臂前摆", "alternate": "原地屈膝 · 交替摆臂"}
   TITLES.update(cases)
   for name in cases:
-    movie(m, source, name, metadata, out)
+    movie(m, source, name, metadata, out, coordination="bend" in cases)
